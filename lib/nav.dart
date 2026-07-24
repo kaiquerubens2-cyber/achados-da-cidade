@@ -47,7 +47,16 @@ class WelcomeScreen extends StatelessWidget {
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              const Icon(Icons.location_city, size: 80, color: Colors.blueAccent),
+              // Logo do Aplicativo carregada dos assets
+              ClipRRect(
+                borderRadius: BorderRadius.circular(16),
+                child: Image.asset(
+                  'assets/icons/dreamflow_icon.jpg',
+                  height: 100,
+                  width: 100,
+                  fit: BoxFit.cover,
+                ),
+              ),
               const SizedBox(height: 20),
               const Text(
                 'Achados da Cidade',
@@ -180,7 +189,7 @@ class _HomeMapViewState extends State<HomeMapView> {
         title: const Text('Achados da Cidade'),
         leading: IconButton(
           icon: const Icon(Icons.arrow_back),
-          onPressed: () => context.go('/'), // Botão de voltar para a tela inicial/welcome
+          onPressed: () => context.go('/'),
           tooltip: 'Voltar',
         ),
       ),
