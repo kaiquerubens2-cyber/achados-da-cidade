@@ -85,6 +85,7 @@ class HomeMapView extends StatefulWidget {
 class _HomeMapViewState extends State<HomeMapView> {
   LatLng _initialPosition = const LatLng(-23.550520, -46.633308);
   bool _loadingLocation = true;
+  String _searchQuery = '';
 
   @override
   void initState() {
@@ -127,7 +128,13 @@ class _HomeMapViewState extends State<HomeMapView> {
   Widget build(BuildContext context) {
     final itemService = context.watch<ItemService>();
 
-    final markers = itemService.items.map((item) {
+    // Filtra os itens com base no texto digitado na barra de pesquisa
+    final filteredItems = itemService.items.where((item) {
+      return item.title.toLowerCase().contains(_searchQuery.toLowerCase()) ||
+          item.description.toLowerCase().contains(_searchQuery.toLowerCase());
+    }).toList();
+
+    final markers = filteredItems.map((item) {
       return Marker(
         point: LatLng(item.latitude, item.longitude),
         width: 80,
@@ -171,23 +178,54 @@ class _HomeMapViewState extends State<HomeMapView> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('Achados da Cidade'),
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back),
+          onPressed: () => context.go('/'), // Botão de voltar para a tela inicial/welcome
+          tooltip: 'Voltar',
+        ),
       ),
-      body: _loadingLocation && itemService.isLoading
-          ? const Center(child: CircularProgressIndicator())
-          : FlutterMap(
-              options: MapOptions(
-                initialCenter: _initialPosition,
-                initialZoom: 14.0,
-              ),
-              children: [
-                TileLayer(
-                  urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                  userAgentPackageName: 'com.achados_dacidade',
-                  maxZoom: 19,
+      body: Column(
+        children: [
+          // Barra de Pesquisa
+          Padding(
+            padding: const EdgeInsets.all(12.0),
+            child: TextField(
+              onChanged: (value) {
+                setState(() {
+                  _searchQuery = value;
+                });
+              },
+              decoration: InputDecoration(
+                hintText: 'Pesquisar achados por título ou descrição...',
+                prefixIcon: const Icon(Icons.search),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
                 ),
-                MarkerLayer(markers: markers),
-              ],
+                contentPadding: const EdgeInsets.symmetric(horizontal: 16),
+              ),
             ),
+          ),
+          // Mapa Interativo
+          Expanded(
+            child: _loadingLocation && itemService.isLoading
+                ? const Center(child: CircularProgressIndicator())
+                : FlutterMap(
+                    options: MapOptions(
+                      initialCenter: _initialPosition,
+                      initialZoom: 14.0,
+                    ),
+                    children: [
+                      TileLayer(
+                        urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                        userAgentPackageName: 'com.achados_dacidade',
+                        maxZoom: 19,
+                      ),
+                      MarkerLayer(markers: markers),
+                    ],
+                  ),
+          ),
+        ],
+      ),
       floatingActionButton: FloatingActionButton.extended(
         onPressed: () => context.go('/add'),
         icon: const Icon(Icons.add),
@@ -252,24 +290,37 @@ class _AddItemScreenState extends State<AddItemScreen> {
 
   void _saveItem() async {
     if (_formKey.currentState!.validate()) {
-      final newItem = ItemModel(
-        id: const Uuid().v4(),
-        title: _titleController.text,
-        description: _descriptionController.text,
-        latitude: _selectedLocation.latitude,
-        longitude: _selectedLocation.longitude,
-        category: 'Geral',
-        imagePath: _selectedImage?.path,
-      );
-
-      await context.read<ItemService>().addItem(newItem);
-      
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Achado cadastrado com localização exata!')),
+      try {
+        final newItem = ItemModel(
+          id: const Uuid().v4(),
+          title: _titleController.text.trim(),
+          description: _descriptionController.text.trim(),
+          latitude: _selectedLocation.latitude,
+          longitude: _selectedLocation.longitude,
+          category: 'Geral',
+          imagePath: _selectedImage?.path,
         );
-        context.go('/home');
+
+        await context.read<ItemService>().addItem(newItem);
+        
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Achado cadastrado com localização exata!')),
+          );
+          context.go('/home');
+        }
+      } catch (e) {
+        print('Erro ao salvar item: $e');
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Erro ao salvar: $e')),
+          );
+        }
       }
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Por favor, preencha o título do achado.')),
+      );
     }
   }
 
@@ -295,7 +346,7 @@ class _AddItemScreenState extends State<AddItemScreen> {
                   labelText: 'Título do Achado',
                   border: OutlineInputBorder(),
                 ),
-                validator: (value) => value == null || value.isEmpty
+                validator: (value) => value == null || value.trim().isEmpty
                     ? 'Por favor, insira um título'
                     : null,
               ),
