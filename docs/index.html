@@ -48,7 +48,8 @@
     <div class="slogan">Buscar • Encontrar • Aproveitar</div>
     <p>O mapa colaborativo de itens perdidos e achados de <b>Atalaia-AL</b>. Perdeu sua carteira, chave ou celular? Achou algo na rua? Aqui, quem perdeu encontra quem achou — com segurança.</p>
     <a class="btn" href="https://github.com/kaiquerubens2-cyber/achados-da-cidade/releases/latest/download/achados-da-cidade.apk">⬇ Baixar o aplicativo (Android)</a>
-    <div class="version">Versão 3.0 • Grátis • Feito em Atalaia-AL</div>
+    <div class="version">Versão <span id="appVersion">3.0</span> • Grátis • Feito em Atalaia-AL</div>
+    <div class="version" id="lastUpdate">Atualizado em 08/12/2026</div>
     <div id="itemLoading">Carregando item…</div>
     <div id="itemCard">
       <img id="itemImg" alt="Foto do item">
@@ -131,6 +132,29 @@
     card.style.display = 'block';
     document.title = title + ' — Achados da Cidade';
   }).catch(function () { loading.style.display = 'none'; });
+})();
+
+// Versão e data da última atualização vêm da release mais recente
+// do GitHub — assim a página nunca fica desatualizada.
+(function () {
+  fetch('https://api.github.com/repos/kaiquerubens2-cyber/achados-da-cidade/releases/latest')
+    .then(function (r) { return r.json(); })
+    .then(function (rel) {
+      if (rel.tag_name) {
+        document.getElementById('appVersion').textContent =
+          rel.tag_name.replace(/^v/, '');
+      }
+      if (rel.published_at) {
+        var d = new Date(rel.published_at);
+        var fmt = d.toLocaleDateString('pt-BR', {
+          day: '2-digit', month: '2-digit', year: 'numeric',
+          timeZone: 'America/Sao_Paulo'
+        });
+        document.getElementById('lastUpdate').textContent =
+          'Atualizado em ' + fmt;
+      }
+    })
+    .catch(function () { /* mantém o texto fixo de reserva */ });
 })();
 </script>
 </body>
