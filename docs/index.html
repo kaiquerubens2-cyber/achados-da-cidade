@@ -27,6 +27,18 @@
   .steps li:last-child { margin-bottom:0; }
   footer { text-align:center; padding:36px 20px 44px; color:#8FA3BE; font-size:.92rem; line-height:1.7; }
   footer a { color:#FFC107; text-decoration:none; font-weight:600; }
+  #itemCard { display:none; max-width:520px; margin:26px auto 0; background:#0B1220; border:1px solid #2A3C5F; border-radius:20px; overflow:hidden; text-align:left; }
+  #itemCard img { width:100%; max-height:320px; object-fit:cover; display:block; }
+  #itemCard .body { padding:18px 20px 20px; }
+  #itemCard .pill { display:inline-block; padding:5px 12px; border-radius:999px; font-size:.8rem; font-weight:800; margin-bottom:10px; }
+  #itemCard .pill.perdido { background:#F97316; color:#fff; }
+  #itemCard .pill.encontrado { background:#22C55E; color:#06280F; }
+  #itemCard h3 { font-size:1.35rem; color:#fff; margin-bottom:6px; }
+  #itemCard .meta { color:#9FB3CE; font-size:.92rem; margin-bottom:10px; }
+  #itemCard .desc { color:#C9D6EA; line-height:1.55; font-size:.97rem; }
+  #itemCard .reward { margin-top:12px; background:#FFC107; color:#0A2A5E; font-weight:800; padding:9px 14px; border-radius:12px; display:none; }
+  #itemCard .cta { margin-top:16px; color:#FFC107; font-weight:700; font-size:.95rem; }
+  #itemLoading { display:none; margin-top:22px; color:#C9D6EA; }
 </style>
 </head>
 <body>
@@ -37,6 +49,18 @@
     <p>O mapa colaborativo de itens perdidos e achados de <b>Atalaia-AL</b>. Perdeu sua carteira, chave ou celular? Achou algo na rua? Aqui, quem perdeu encontra quem achou — com segurança.</p>
     <a class="btn" href="https://github.com/kaiquerubens2-cyber/achados-da-cidade/releases/latest/download/achados-da-cidade.apk">⬇ Baixar o aplicativo (Android)</a>
     <div class="version">Versão 2.7 • Grátis • Feito em Atalaia-AL</div>
+    <div id="itemLoading">Carregando item…</div>
+    <div id="itemCard">
+      <img id="itemImg" alt="Foto do item">
+      <div class="body">
+        <span class="pill" id="itemPill"></span>
+        <h3 id="itemTitle"></h3>
+        <div class="meta" id="itemMeta"></div>
+        <p class="desc" id="itemDesc"></p>
+        <div class="reward" id="itemReward"></div>
+        <p class="cta" id="itemCta"></p>
+      </div>
+    </div>
   </div>
 
   <section>
@@ -65,5 +89,48 @@
     <a href="https://instagram.com/kaique.rubens">Instagram: @kaique.rubens</a> • <a href="mailto:kaiquerubens2@gmail.com">kaiquerubens2@gmail.com</a><br>
     Um mapa colaborativo para recuperar o que a cidade perdeu — feito por um atalaiense, para Atalaia.
   </footer>
+<script>
+(function () {
+  var params = new URLSearchParams(window.location.search);
+  var id = params.get('item');
+  if (!id) return;
+  var loading = document.getElementById('itemLoading');
+  loading.style.display = 'block';
+  var url = 'https://firestore.googleapis.com/v1/projects/achados-da-cidade/databases/(default)/documents/items/' + encodeURIComponent(id);
+  fetch(url).then(function (r) { return r.json(); }).then(function (doc) {
+    loading.style.display = 'none';
+    if (!doc || !doc.fields) return;
+    var f = doc.fields;
+    function s(k) { return (f[k] && f[k].stringValue) || ''; }
+    var type = s('type'), title = s('title'), category = s('category'),
+        neighborhood = s('neighborhood'), description = s('description'),
+        reward = s('reward'), status = s('status'), img64 = s('imageBase64');
+    var card = document.getElementById('itemCard');
+    var img = document.getElementById('itemImg');
+    if (img64) { img.src = 'data:image/jpeg;base64,' + img64; } else { img.style.display = 'none'; }
+    var pill = document.getElementById('itemPill');
+    if (status === 'devolvido') { pill.textContent = '✅ Já devolvido'; pill.className = 'pill encontrado'; }
+    else if (type === 'perdido') { pill.textContent = '🔎 Perdido'; pill.className = 'pill perdido'; }
+    else { pill.textContent = '💚 Encontrado'; pill.className = 'pill encontrado'; }
+    document.getElementById('itemTitle').textContent = title;
+    var meta = category;
+    if (neighborhood) meta += ' • ' + neighborhood;
+    meta += ' • Atalaia-AL';
+    document.getElementById('itemMeta').textContent = meta;
+    document.getElementById('itemDesc').textContent = description;
+    if (reward) {
+      var rw = document.getElementById('itemReward');
+      rw.textContent = '💰 Gratificação: ' + reward;
+      rw.style.display = 'block';
+    }
+    document.getElementById('itemCta').textContent =
+      type === 'perdido'
+        ? 'Viu esse item por aí? Baixe o app e ajude a devolver 👇'
+        : 'É seu? Baixe o app e recupere com segurança 👇';
+    card.style.display = 'block';
+    document.title = title + ' — Achados da Cidade';
+  }).catch(function () { loading.style.display = 'none'; });
+})();
+</script>
 </body>
 </html>
