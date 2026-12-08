@@ -28,6 +28,12 @@ import 'match_service.dart';
 ///   match já avisados, para não repetir a notificação.
 /// - 'chat_notified_<chatId>' (int, millis): última mensagem de cada
 ///   conversa já avisada, para não repetir o aviso de mensagem nova.
+/// - 'claim_notified_<itemId>_<claimerId>' (int, millis): última
+///   reivindicação pendente já avisada ao autor do item.
+/// - 'my_claim_items' (lista de itemIds): itens que eu reivindiquei,
+///   gravada pelo ClaimService ao enviar uma reivindicação.
+/// - 'myclaim_status_<itemId>' (String): último status conhecido da
+///   minha reivindicação, para avisar quando ele mudar.
 /// - 'notif_permission_granted' (bool): último estado da permissão
 ///   confirmado em primeiro plano. Serve de reserva para a
 ///   verificação em segundo plano, onde o canal nativo pode não
@@ -442,6 +448,7 @@ class NotificationService {
           DateTime.now().toIso8601String(),
         );
         await _notifyChats(prefs);
+        await _notifyClaims(prefs);
         return;
       }
       final lastNotified =
@@ -464,6 +471,7 @@ class NotificationService {
         // item meu antigo e um item que já estava no mapa.
         await _notifyMatches(prefs, items);
         await _notifyChats(prefs);
+        await _notifyClaims(prefs);
         return;
       }
 
@@ -492,6 +500,7 @@ class NotificationService {
       if (toNotify.isEmpty) {
         await _notifyMatches(prefs, items);
         await _notifyChats(prefs);
+        await _notifyClaims(prefs);
         return;
       }
 
@@ -538,8 +547,10 @@ class NotificationService {
       // meus itens abertos e o que apareceu no mapa.
       await _notifyMatches(prefs, items);
 
-      // Por fim, avisa mensagens novas das conversas do chat.
+      // Por fim, avisa mensagens novas das conversas do chat e
+      // novidades das reivindicações de posse.
       await _notifyChats(prefs);
+      await _notifyClaims(prefs);
     } catch (e) {
       debugPrint('Erro na verificação de itens novos: $e');
     }
@@ -718,6 +729,186 @@ class NotificationService {
       }
     } catch (e) {
       debugPrint('Erro na verificação de mensagens do chat: $e');
+    }
+  }
+
+  /// Avisa novidades das reivindicações de posse (claims):
+  ///
+  /// - Para o AUTOR: reivindicações pendentes novas nos itens dele
+  ///   ("🤝 Nova reivindicação"). O texto nunca mostra a resposta
+  ///   de quem reivindicou — ela só aparece dentro do app, para o
+  ///   autor conferir.
+  /// - Para quem REIVINDICOU: mudança de status da própria
+  ///   reivindicação (aprovada/recusada), com texto genérico.
+  ///
+  /// Respeita o interruptor geral de avisos (quem chama já conferiu
+  /// 'notif_enabled' e a permissão) e o filtro "Avisar sobre":
+  /// reivindicações de itens perdidos só avisam quem escolheu
+  /// 'perdidos' ou 'todos', e o mesmo vale para encontrados.
+  ///
+  /// Como as regras não permitem listar claims de vários itens de
+  /// uma vez, as minhas reivindicações são acompanhadas pela lista
+  /// 'my_claim_items' gravada no aparelho pelo ClaimService.
+  static Future<void> _notifyClaims(SharedPreferences prefs) async {
+    try {
+      final myUid = FirebaseAuth.instance.currentUser?.uid;
+      if (myUid == null) return;
+
+      final types = prefs.getString(_keyTypes) ?? typesTodos;
+      bool typeAllowed(String itemType) {
+        switch (types) {
+          case typesPerdidos:
+            return itemType == ItemModel.typePerdido;
+          case typesEncontrados:
+            return itemType == ItemModel.typeEncontrado;
+          default:
+            return true;
+        }
+      }
+
+      const details = NotificationDetails(
+        android: AndroidNotificationDetails(
+          _channelId,
+          _channelName,
+          channelDescription: _channelDescription,
+          importance: Importance.high,
+          priority: Priority.high,
+          icon: '@mipmap/launcher_icon',
+        ),
+      );
+
+      final firestore = FirebaseFirestore.instance;
+      var shown = 0;
+
+      // --- Reivindicações pendentes nos MEUS itens (sou o autor) ---
+      final mineSnapshot = await firestore
+          .collection('items')
+          .where('authorId', isEqualTo: myUid)
+          .limit(20)
+          .get();
+      for (final itemDoc in mineSnapshot.docs) {
+        if (shown >= 3) break;
+        final itemData = itemDoc.data();
+        final itemType =
+            (itemData['type'] as String?) ?? ItemModel.typeEncontrado;
+        if (!typeAllowed(itemType)) continue;
+        final itemTitle = (itemData['title'] as String?) ?? 'seu item';
+
+        final claimsSnapshot = await itemDoc.reference
+            .collection('claims')
+            .where('status', isEqualTo: ItemClaim.statusPendente)
+            .limit(10)
+            .get();
+        for (final claimDoc in claimsSnapshot.docs) {
+          if (shown >= 3) break;
+          final data = claimDoc.data();
+          final updatedRaw = data['updatedAt'] ?? data['createdAt'];
+          final updatedAt =
+              updatedRaw is Timestamp ? updatedRaw.toDate() : null;
+          if (updatedAt == null) continue;
+
+          final key = 'claim_notified_${itemDoc.id}_${claimDoc.id}';
+          final millis = updatedAt.millisecondsSinceEpoch;
+          final seen = prefs.getInt(key);
+          if (seen == null) {
+            // Primeira vez vendo esta reivindicação: se ela já é
+            // antiga, só marca o ponto de partida, sem notificar.
+            final age = DateTime.now().difference(updatedAt);
+            if (age > const Duration(minutes: 30)) {
+              await prefs.setInt(key, millis);
+              continue;
+            }
+          } else if (millis <= seen) {
+            continue;
+          }
+
+          await _ensurePluginInitialized();
+          await _plugin.show(
+            'claim:${itemDoc.id}:${claimDoc.id}'.hashCode & 0x7fffffff,
+            '🤝 Nova reivindicação',
+            'Alguém reivindicou seu item "$itemTitle". '
+                'Abra o app para conferir.',
+            details,
+            payload: itemDoc.id,
+          );
+          await prefs.setInt(key, millis);
+          shown++;
+        }
+      }
+
+      // --- Mudanças de status nas reivindicações que EU fiz ---
+      final myClaimItems =
+          prefs.getStringList('my_claim_items') ?? const <String>[];
+      for (final itemId in myClaimItems.take(20)) {
+        final claimSnap = await firestore
+            .collection('items')
+            .doc(itemId)
+            .collection('claims')
+            .doc(myUid)
+            .get();
+        final data = claimSnap.data();
+        if (data == null) continue;
+        final status =
+            (data['status'] as String?) ?? ItemClaim.statusPendente;
+        final key = 'myclaim_status_$itemId';
+        final previous = prefs.getString(key);
+        await prefs.setString(key, status);
+        if (previous == status) continue;
+        if (status == ItemClaim.statusPendente) continue;
+
+        // Na primeira vez que vemos esta reivindicação, só avisa
+        // se a decisão for recente (menos de 30 minutos).
+        if (previous == null) {
+          final updatedRaw = data['updatedAt'];
+          final updatedAt =
+              updatedRaw is Timestamp ? updatedRaw.toDate() : null;
+          if (updatedAt == null ||
+              DateTime.now().difference(updatedAt) >
+                  const Duration(minutes: 30)) {
+            continue;
+          }
+        }
+
+        // Título e tipo do item para o texto e para o filtro
+        // "Avisar sobre" (o documento público é legível).
+        var itemTitle = 'o item';
+        var itemType = ItemModel.typeEncontrado;
+        try {
+          final itemSnap =
+              await firestore.collection('items').doc(itemId).get();
+          final itemData = itemSnap.data();
+          if (itemData != null) {
+            itemTitle = (itemData['title'] as String?) ?? itemTitle;
+            itemType = (itemData['type'] as String?) ?? itemType;
+          }
+        } catch (_) {
+          // Sem o item, o aviso sai com o texto genérico.
+        }
+        if (!typeAllowed(itemType)) continue;
+
+        await _ensurePluginInitialized();
+        if (status == ItemClaim.statusAprovada) {
+          await _plugin.show(
+            'myclaim:$itemId'.hashCode & 0x7fffffff,
+            '🎉 Reivindicação aprovada',
+            'Sua reivindicação de "$itemTitle" foi aprovada! '
+                'O contato já está liberado no app.',
+            details,
+            payload: itemId,
+          );
+        } else if (status == ItemClaim.statusRecusada) {
+          await _plugin.show(
+            'myclaim:$itemId'.hashCode & 0x7fffffff,
+            'Reivindicação não aceita',
+            'Sua reivindicação de "$itemTitle" não foi aceita '
+                'desta vez. Você pode tentar de novo no app.',
+            details,
+            payload: itemId,
+          );
+        }
+      }
+    } catch (e) {
+      debugPrint('Erro na verificação de reivindicações: $e');
     }
   }
 }

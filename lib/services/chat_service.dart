@@ -6,9 +6,9 @@ import '../models/item_model.dart';
 
 /// Chat interno do Achados da Cidade.
 ///
-/// Depois da prova de posse, quem perdeu e quem achou podem conversar
-/// dentro do app, sem expor o número de WhatsApp. Cada conversa é
-/// ligada a um item e a duas pessoas:
+/// Depois que o autor aprova a reivindicação de posse, quem perdeu
+/// e quem achou podem conversar dentro do app, sem expor o número
+/// de WhatsApp. Cada conversa é ligada a um item e a duas pessoas:
 ///
 /// - Coleção `chats`: um documento por conversa, com id determinístico
 ///   `'<itemId>_<uidMenor>_<uidMaior>'` (uids ordenados), para a mesma
@@ -39,16 +39,23 @@ class ChatService {
   }
 
   /// Nome de exibição do usuário logado: displayName, senão a parte
-  /// do e-mail antes do '@', senão 'Usuário'.
+  /// do e-mail antes do '@', senão 'Usuário'. Limitado a 60
+  /// caracteres, como exigem as regras do Firestore para
+  /// senderName.
   String get _myDisplayName {
     final user = _auth.currentUser;
     if (user == null) return 'Usuário';
     final name = user.displayName;
-    if (name != null && name.trim().isNotEmpty) return name.trim();
+    if (name != null && name.trim().isNotEmpty) {
+      return _truncateName(name.trim());
+    }
     final email = user.email ?? '';
-    if (email.contains('@')) return email.split('@').first;
+    if (email.contains('@')) return _truncateName(email.split('@').first);
     return 'Usuário';
   }
+
+  static String _truncateName(String name) =>
+      name.length > 60 ? name.substring(0, 60) : name;
 
   /// Id determinístico da conversa entre duas pessoas sobre um item.
   static String chatIdFor(String itemId, String uidA, String uidB) {
@@ -219,6 +226,23 @@ class ChatService {
         'Não foi possível enviar a mensagem. Verifique sua conexão e tente de novo.',
       );
     }
+  }
+
+  /// Envia o local exato do item como mensagem de texto com link
+  /// de mapa. Usado pelo AUTOR do item depois da aprovação da
+  /// reivindicação: o mapa público mostra só a região aproximada,
+  /// e o ponto exato é compartilhado aqui, na conversa privada.
+  Future<void> sendExactLocation(
+    String chatId,
+    double latitude,
+    double longitude,
+  ) async {
+    final lat = latitude.toStringAsFixed(6);
+    final lng = longitude.toStringAsFixed(6);
+    await sendMessage(
+      chatId,
+      '📍 Local exato combinado: https://www.google.com/maps?q=$lat,$lng',
+    );
   }
 
   /// Marca a conversa como lida pelo usuário logado.

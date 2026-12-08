@@ -13,6 +13,12 @@ import '../models/item_model.dart';
 /// excluído aparece no mapa de todo mundo sem precisar recarregar.
 /// As fotos são guardadas em base64 no próprio documento do item
 /// (comprimidas na captura), sem depender do Firebase Storage.
+///
+/// SEGURANÇA (correção A1): o documento público `items/{id}` contém
+/// somente campos públicos, com as coordenadas arredondadas para a
+/// grade de 0,0025°. O detalhe secreto, o telefone e as coordenadas
+/// exatas ficam nos documentos privados `private/proof` e
+/// `private/contact`, gravados no mesmo lote atômico da criação.
 class ItemService extends ChangeNotifier {
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;
 
@@ -31,6 +37,15 @@ class ItemService extends ChangeNotifier {
   List<ItemModel> get items => _items;
   bool get isLoading => _isLoading;
   String? get errorMessage => _errorMessage;
+
+  DocumentReference<Map<String, dynamic>> _itemRef(String itemId) =>
+      _firestore.collection(_collectionName).doc(itemId);
+
+  DocumentReference<Map<String, dynamic>> _privateRef(
+    String itemId,
+    String docId,
+  ) =>
+      _itemRef(itemId).collection('private').doc(docId);
 
   /// Começa a ouvir a coleção de itens em tempo real.
   void init() {
@@ -87,29 +102,79 @@ class ItemService extends ChangeNotifier {
     return base64Encode(bytes);
   }
 
-  /// Salva um novo registro preservando TODOS os campos do modelo.
-  Future<void> addItem(ItemModel item) async {
+  /// Cria um novo registro de forma ATÔMICA: o documento público,
+  /// `private/proof` e `private/contact` são gravados num único
+  /// WriteBatch — ou todos entram, ou nenhum entra. Assim nunca
+  /// existe anúncio público sem seus dados privados, nem documento
+  /// privado órfão.
+  ///
+  /// As coordenadas públicas são arredondadas aqui (grade de
+  /// 0,0025°), mesmo que o formulário já as envie arredondadas: é a
+  /// última barreira antes das regras do Firestore, que rejeitam
+  /// coordenadas exatas no documento público. O `createdAt` usa o
+  /// horário do servidor, como as regras exigem.
+  Future<void> createItem(ItemModel item, ItemPrivateData priv) async {
     try {
-      await _firestore
-          .collection(_collectionName)
-          .doc(item.id)
-          .set(item.toMap());
+      final publicData = item.toMap()
+        ..['latitude'] = ItemModel.roundToGrid(item.latitude)
+        ..['longitude'] = ItemModel.roundToGrid(item.longitude)
+        ..['createdAt'] = FieldValue.serverTimestamp();
+
+      final batch = _firestore.batch();
+      batch.set(_itemRef(item.id), publicData);
+      batch.set(_privateRef(item.id, 'proof'), priv.toProofMap());
+      batch.set(_privateRef(item.id, 'contact'), priv.toContactMap());
+      await batch.commit();
       // A lista é atualizada automaticamente pelo listener em tempo real.
     } catch (e) {
-      debugPrint('Erro ao adicionar item no Firestore: $e');
+      debugPrint('Erro ao criar item no Firestore: $e');
       throw const ItemException(
         'Não foi possível salvar o registro. Verifique sua conexão e tente de novo.',
       );
     }
   }
 
+  /// Lê os dados privados de um item (detalhe secreto, coordenadas
+  /// exatas e telefone). Só funciona para o AUTOR do item — as
+  /// regras do Firestore negam a leitura para qualquer outra
+  /// pessoa. Devolve null se os documentos não existirem ou a
+  /// leitura for negada.
+  Future<ItemPrivateData?> fetchPrivateData(String itemId) async {
+    try {
+      final proofSnap = await _privateRef(itemId, 'proof').get();
+      final contactSnap = await _privateRef(itemId, 'contact').get();
+      if (!proofSnap.exists && !contactSnap.exists) return null;
+      return ItemPrivateData.fromMaps(
+        proof: proofSnap.data(),
+        contact: contactSnap.data(),
+      );
+    } catch (e) {
+      debugPrint('Erro ao ler dados privados do item: $e');
+      return null;
+    }
+  }
+
+  /// Lê somente o telefone de contato de um item. Funciona para o
+  /// autor e para quem tiver a reivindicação aprovada; para
+  /// qualquer outra pessoa, as regras negam e o retorno é null.
+  Future<String?> fetchContactPhone(String itemId) async {
+    try {
+      final snap = await _privateRef(itemId, 'contact').get();
+      final phone = snap.data()?['contactPhone'] as String?;
+      if (phone == null || phone.trim().isEmpty) return null;
+      return phone;
+    } catch (e) {
+      debugPrint('Erro ao ler telefone de contato do item: $e');
+      return null;
+    }
+  }
+
   /// Atualiza o status ('aberto' ou 'devolvido') de um registro.
+  /// Grava somente o campo status — as regras validam o documento
+  /// resultante, que já contém apenas campos públicos.
   Future<void> updateStatus(String id, String status) async {
     try {
-      await _firestore
-          .collection(_collectionName)
-          .doc(id)
-          .update({'status': status});
+      await _itemRef(id).update({'status': status});
     } catch (e) {
       debugPrint('Erro ao atualizar status do item: $e');
       throw const ItemException(
@@ -118,10 +183,19 @@ class ItemService extends ChangeNotifier {
     }
   }
 
-  /// Exclui o registro. A foto vai junto, pois fica no próprio documento.
+  /// Exclui o registro e os seus documentos privados num único
+  /// lote. A foto vai junto, pois fica no próprio documento.
+  ///
+  /// As reivindicações (claims) não são apagadas: as regras proíbem
+  /// excluir claims. Sem o documento do item, elas ficam
+  /// inacessíveis (todas as leituras passam pelo item pai).
   Future<void> deleteItem(ItemModel item) async {
     try {
-      await _firestore.collection(_collectionName).doc(item.id).delete();
+      final batch = _firestore.batch();
+      batch.delete(_privateRef(item.id, 'proof'));
+      batch.delete(_privateRef(item.id, 'contact'));
+      batch.delete(_itemRef(item.id));
+      await batch.commit();
     } catch (e) {
       debugPrint('Erro ao excluir item do Firestore: $e');
       throw const ItemException(
