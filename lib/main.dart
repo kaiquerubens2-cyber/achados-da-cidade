@@ -1,23 +1,23 @@
-import 'package:flutter/material.dart';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import 'package:achados_da_cidade/theme.dart';
+
 import 'package:achados_da_cidade/nav.dart';
 import 'package:achados_da_cidade/services/auth_service.dart';
 import 'package:achados_da_cidade/services/item_service.dart';
-import 'package:achados_da_cidade/services/chat_service.dart';
+import 'package:achados_da_cidade/theme.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  
-  // Inicializa o Firebase antes de carregar os serviços
+
+  // Inicializa o Firebase antes de carregar os serviços.
   await Firebase.initializeApp();
 
-  final authService = AuthService();
-  await authService.init();
+  final authService = AuthService()..init();
 
-  final itemService = ItemService();
-  await itemService.loadItems();
+  // O ItemService ouve o Firestore em tempo real; não é preciso
+  // esperar o carregamento para abrir o app.
+  final itemService = ItemService()..init();
 
   runApp(MyApp(
     authService: authService,
@@ -41,7 +41,6 @@ class MyApp extends StatelessWidget {
       providers: [
         ChangeNotifierProvider.value(value: authService),
         ChangeNotifierProvider.value(value: itemService),
-        ChangeNotifierProvider(create: (_) => ChatService()),
       ],
       child: Consumer<AuthService>(
         builder: (context, auth, _) => MaterialApp.router(
