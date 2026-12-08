@@ -381,8 +381,11 @@ Future<void> shareItem(ItemModel item) async {
   final withReward = item.hasReward
       ? '$base 💰 Gratificação: ${item.reward.trim()}.'
       : base;
-  final text =
-      '$withReward\n\nBaixe o app: https://kaiquerubens2-cyber.github.io/achados-da-cidade/';
+  final itemId = item.id.trim();
+  final link = itemId.isEmpty
+      ? 'https://kaiquerubens2-cyber.github.io/achados-da-cidade/'
+      : 'https://kaiquerubens2-cyber.github.io/achados-da-cidade/?item=$itemId';
+  final text = '$withReward\n\nVeja o item e baixe o app: $link';
   try {
     await SharePlus.instance.share(
       ShareParams(
