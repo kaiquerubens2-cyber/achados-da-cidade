@@ -326,9 +326,11 @@ Future<void> shareItem(ItemModel item) async {
           'É seu? Veja no app Achados da Cidade e recupere com segurança.'
       : '⚠️ Perdido em Atalaia: ${item.title} (${item.category})$placePart. '
           'Viu por aí? Veja no app Achados da Cidade e ajude a devolver.';
-  final text = item.hasReward
+  final withReward = item.hasReward
       ? '$base 💰 Gratificação: ${item.reward.trim()}.'
       : base;
+  final text =
+      '$withReward\n\nBaixe o app: https://kaiquerubens2-cyber.github.io/achados-da-cidade/';
   try {
     await SharePlus.instance.share(
       ShareParams(
