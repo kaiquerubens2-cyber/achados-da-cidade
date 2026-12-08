@@ -19,7 +19,13 @@ class ItemModel {
   /// 'aberto' ou 'devolvido'
   final String status;
 
-  /// URL pública da foto no Firebase Storage (nuvem).
+  /// Foto do item em base64, guardada no próprio documento do Firestore.
+  /// A foto é comprimida na captura (máx. 1024px, qualidade 70) para
+  /// caber no limite de 1 MB por documento.
+  final String? imageBase64;
+
+  /// URL pública da foto (legado da época do Firebase Storage).
+  /// Mantida apenas para compatibilidade com registros antigos.
   final String? imageUrl;
 
   /// Caminho local antigo da foto (legado de versões anteriores).
@@ -54,6 +60,7 @@ class ItemModel {
     required this.authorId,
     required this.authorName,
     required this.contactPhone,
+    this.imageBase64,
     this.imageUrl,
     this.imagePath,
     this.proofHint,
@@ -88,6 +95,7 @@ class ItemModel {
     String? category,
     String? type,
     String? status,
+    String? imageBase64,
     String? imageUrl,
     String? imagePath,
     DateTime? createdAt,
@@ -106,6 +114,7 @@ class ItemModel {
       category: category ?? this.category,
       type: type ?? this.type,
       status: status ?? this.status,
+      imageBase64: imageBase64 ?? this.imageBase64,
       imageUrl: imageUrl ?? this.imageUrl,
       imagePath: imagePath ?? this.imagePath,
       createdAt: createdAt ?? this.createdAt,
@@ -126,6 +135,7 @@ class ItemModel {
       'category': category,
       'type': type,
       'status': status,
+      'imageBase64': imageBase64,
       'imageUrl': imageUrl,
       'imagePath': imagePath,
       'createdAt': Timestamp.fromDate(createdAt),
@@ -149,6 +159,7 @@ class ItemModel {
       category: (map['category'] as String?) ?? 'Outros',
       type: (map['type'] as String?) ?? typeEncontrado,
       status: (map['status'] as String?) ?? statusAberto,
+      imageBase64: map['imageBase64'] as String?,
       imageUrl: map['imageUrl'] as String?,
       imagePath: map['imagePath'] as String?,
       createdAt: _toDateTime(map['createdAt']),
