@@ -397,47 +397,42 @@ class GradientFab extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final radius = BorderRadius.circular(18);
-    // Fundo e sombra padrão do FloatingActionButton desligados: quem
-    // desenha o visual é só o Container em gradiente (com a própria
-    // sombra), para não vazar nenhum retângulo atrás do botão.
-    return FloatingActionButton(
-      onPressed: onPressed,
-      backgroundColor: Colors.transparent,
-      elevation: 0,
-      highlightElevation: 0,
-      hoverElevation: 0,
-      focusElevation: 0,
-      splashColor: Colors.white.withValues(alpha: 0.25),
-      clipBehavior: Clip.none,
-      shape: RoundedRectangleBorder(borderRadius: radius),
-      child: Container(
-        decoration: BoxDecoration(
-          gradient: AppColors.brandGradient,
-          borderRadius: radius,
-          boxShadow: [
-            BoxShadow(
-              color: AppColors.navy.withValues(alpha: 0.35),
-              blurRadius: 14,
-              offset: const Offset(0, 6),
-            ),
-          ],
-        ),
-        // 17 + 22 (ícone) + 17 = 56: preenche a altura mínima do FAB.
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 17),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, color: Colors.white, size: 22),
-            const SizedBox(width: 8),
-            Text(
-              label,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 15,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-          ],
+    // FloatingActionButton.extended se dimensiona pelo conteúdo (ícone +
+    // texto), então nada é cortado. O gradiente e a sombra ficam no
+    // Container externo, que acompanha exatamente o tamanho do botão;
+    // o FAB em si vai transparente e sem elevação para não vazar
+    // nenhum retângulo atrás do gradiente.
+    return Container(
+      decoration: BoxDecoration(
+        gradient: AppColors.brandGradient,
+        borderRadius: radius,
+        boxShadow: [
+          BoxShadow(
+            color: AppColors.navy.withValues(alpha: 0.35),
+            blurRadius: 14,
+            offset: const Offset(0, 6),
+          ),
+        ],
+      ),
+      child: FloatingActionButton.extended(
+        onPressed: onPressed,
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        highlightElevation: 0,
+        hoverElevation: 0,
+        focusElevation: 0,
+        splashColor: Colors.white.withValues(alpha: 0.25),
+        shape: RoundedRectangleBorder(borderRadius: radius),
+        extendedPadding: const EdgeInsets.symmetric(horizontal: 20),
+        extendedIconLabelSpacing: 8,
+        icon: Icon(icon, color: Colors.white, size: 22),
+        label: Text(
+          label,
+          style: const TextStyle(
+            color: Colors.white,
+            fontSize: 15,
+            fontWeight: FontWeight.w700,
+          ),
         ),
       ),
     );
@@ -1206,20 +1201,30 @@ class _HomeScreenState extends State<HomeScreen> {
       appBar: AppBar(
         backgroundColor: AppColors.navy,
         foregroundColor: Colors.white,
+        titleSpacing: 2,
         title: const Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text(
-              'Achados da Cidade',
-              style: TextStyle(
-                color: Colors.white,
-                fontSize: 19,
-                fontWeight: FontWeight.w800,
+            // FittedBox encolhe a fonte só o necessário para o título
+            // caber inteiro, sem cortar com "...".
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Text(
+                'Achados da Cidade',
+                maxLines: 1,
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 19,
+                  fontWeight: FontWeight.w800,
+                ),
               ),
             ),
             Text(
               'Perdidos e achados • Atalaia-AL',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 color: Colors.white70,
                 fontSize: 12,
@@ -1231,17 +1236,51 @@ class _HomeScreenState extends State<HomeScreen> {
         leading: IconButton(
           icon: const Icon(Icons.arrow_back),
           tooltip: 'Voltar',
+          padding: const EdgeInsets.all(6),
+          constraints: const BoxConstraints(minWidth: 42, minHeight: 42),
           onPressed: () => context.go('/'),
         ),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.info_outline),
-            tooltip: 'Sobre o app',
-            onPressed: () => context.push('/sobre'),
+          // Pílula dourada com texto: deixa claro que ali estão o
+          // "Sobre o app" e os contatos do criador.
+          Padding(
+            padding: const EdgeInsets.only(right: 2),
+            child: Tooltip(
+              message: 'Sobre o app e contatos do criador',
+              child: Material(
+                color: AppColors.gold,
+                borderRadius: BorderRadius.circular(20),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(20),
+                  onTap: () => context.push('/sobre'),
+                  child: const Padding(
+                    padding:
+                        EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.star, size: 16, color: AppColors.navy),
+                        SizedBox(width: 5),
+                        Text(
+                          'Sobre',
+                          style: TextStyle(
+                            color: AppColors.navy,
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
           ),
           IconButton(
             icon: const Icon(Icons.person_outline),
             tooltip: auth.isAuthenticated ? 'Meus registros' : 'Entrar',
+            padding: const EdgeInsets.all(6),
+            constraints: const BoxConstraints(minWidth: 42, minHeight: 42),
             onPressed: () =>
                 context.push(auth.isAuthenticated ? '/meus' : '/login'),
           ),
@@ -1249,6 +1288,8 @@ class _HomeScreenState extends State<HomeScreen> {
             IconButton(
               icon: const Icon(Icons.logout),
               tooltip: 'Sair',
+              padding: const EdgeInsets.all(6),
+              constraints: const BoxConstraints(minWidth: 42, minHeight: 42),
               onPressed: () async {
                 await auth.signOut();
                 if (context.mounted) {
