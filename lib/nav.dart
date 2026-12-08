@@ -11,6 +11,7 @@ import 'package:intl/intl.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:uuid/uuid.dart';
 
 import 'package:achados_da_cidade/models/item_model.dart';
@@ -105,6 +106,22 @@ bool proofMatches(String answer, String hint) {
 }
 
 String onlyDigits(String text) => text.replaceAll(RegExp(r'[^0-9]'), '');
+
+/// Formata um telefone brasileiro para exibição:
+/// 11 dígitos → (82) 99409-6014; 10 dígitos → (82) 9409-6014.
+/// Qualquer outro tamanho é mostrado como está.
+String formatPhoneBr(String phone) {
+  final digits = onlyDigits(phone);
+  if (digits.length == 11) {
+    return '(${digits.substring(0, 2)}) '
+        '${digits.substring(2, 7)}-${digits.substring(7)}';
+  }
+  if (digits.length == 10) {
+    return '(${digits.substring(0, 2)}) '
+        '${digits.substring(2, 6)}-${digits.substring(6)}';
+  }
+  return phone;
+}
 
 void showMessage(BuildContext context, String message) {
   ScaffoldMessenger.of(context).showSnackBar(
@@ -1496,7 +1513,10 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
                   ),
                   child: const Text(
                     'Este item já foi devolvido ao dono. 🎉',
-                    style: TextStyle(fontWeight: FontWeight.bold),
+                    style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      color: Color(0xFF14532D),
+                    ),
                   ),
                 ),
               if (isAuthor) ...[
@@ -1558,8 +1578,40 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
     );
   }
 
+  Future<void> _openWhatsApp(ItemModel item) async {
+    final digits = onlyDigits(item.contactPhone);
+    final waNumber =
+        (digits.length == 10 || digits.length == 11) ? '55$digits' : digits;
+    final message = "Olá! Vi seu registro no Achados da Cidade "
+        "sobre o item '${item.title}'.";
+    final uri = Uri.parse(
+      'https://wa.me/$waNumber?text=${Uri.encodeComponent(message)}',
+    );
+    var opened = false;
+    try {
+      opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
+    } catch (_) {
+      opened = false;
+    }
+    if (!opened && mounted) {
+      showMessage(
+        context,
+        'Não foi possível abrir o WhatsApp. '
+        'Número: ${formatPhoneBr(item.contactPhone)}',
+      );
+    }
+  }
+
   Widget _contactCard(ItemModel item) {
     final phone = item.contactPhone;
+    final formattedPhone = formatPhoneBr(phone);
+    final hasWhatsAppNumber = onlyDigits(phone).length >= 10;
+    // Cores escuras explícitas: o fundo do cartão é verde-claro nos dois
+    // temas, então os textos precisam ser escuros para ficarem legíveis
+    // também no tema escuro.
+    const titleColor = Color(0xFF14532D);
+    const bodyColor = Color(0xFF374151);
+    const phoneColor = Color(0xFF111827);
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(16),
@@ -1573,32 +1625,40 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
         children: [
           const Text(
             'Contato liberado',
-            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+            style: TextStyle(
+              fontWeight: FontWeight.bold,
+              fontSize: 16,
+              color: titleColor,
+            ),
           ),
           const SizedBox(height: 8),
           Text(
             item.isFound
                 ? 'Fale com ${item.authorName}, que encontrou o item:'
                 : 'Fale com ${item.authorName}, que perdeu o item:',
+            style: const TextStyle(color: bodyColor),
           ),
           const SizedBox(height: 8),
           Row(
             children: [
               Expanded(
                 child: Text(
-                  phone.isEmpty ? 'Contato não informado' : phone,
+                  phone.isEmpty ? 'Contato não informado' : formattedPhone,
                   style: const TextStyle(
                     fontSize: 18,
                     fontWeight: FontWeight.bold,
+                    color: phoneColor,
                   ),
                 ),
               ),
               if (phone.isNotEmpty)
                 IconButton(
-                  icon: const Icon(Icons.copy),
+                  icon: const Icon(Icons.copy, color: titleColor),
                   tooltip: 'Copiar número',
                   onPressed: () async {
-                    await Clipboard.setData(ClipboardData(text: phone));
+                    await Clipboard.setData(
+                      ClipboardData(text: formattedPhone),
+                    );
                     if (mounted) {
                       showMessage(context, 'Número copiado!');
                     }
@@ -1606,6 +1666,19 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
                 ),
             ],
           ),
+          if (hasWhatsAppNumber) ...[
+            const SizedBox(height: 8),
+            ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(
+                minimumSize: const Size.fromHeight(48),
+                backgroundColor: const Color(0xFF128C7E),
+                foregroundColor: Colors.white,
+              ),
+              onPressed: () => _openWhatsApp(item),
+              icon: const Icon(Icons.chat),
+              label: const Text('Chamar no WhatsApp'),
+            ),
+          ],
           const SizedBox(height: 8),
           const Text(
             'Combine a entrega em um local público e movimentado '
