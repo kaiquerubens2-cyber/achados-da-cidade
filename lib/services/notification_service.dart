@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:go_router/go_router.dart';
@@ -27,6 +28,11 @@ import 'match_service.dart';
 ///   match já avisados, para não repetir a notificação.
 /// - 'chat_notified_<chatId>' (int, millis): última mensagem de cada
 ///   conversa já avisada, para não repetir o aviso de mensagem nova.
+/// - 'notif_permission_granted' (bool): último estado da permissão
+///   confirmado em primeiro plano. Serve de reserva para a
+///   verificação em segundo plano em aparelhos (ex.: MIUI) em que
+///   areNotificationsEnabled() devolve falso mesmo com a permissão
+///   liberada.
 class NotificationService {
   NotificationService._();
 
@@ -42,6 +48,11 @@ class NotificationService {
   static const String _keyTypes = 'notif_types';
   static const String _keyLastNotifiedAt = 'last_notified_at';
   static const String _keyNotifiedMatchPairs = 'notified_match_pairs';
+  static const String _keyPermissionGranted = 'notif_permission_granted';
+
+  /// Canal nativo (MainActivity) para abrir as configurações do app.
+  static const MethodChannel _settingsChannel =
+      MethodChannel('achados/settings');
 
   /// Guarda apenas desta sessão: evita pedir a permissão duas
   /// vezes seguidas na mesma abertura do app. Na próxima abertura,
@@ -55,7 +66,12 @@ class NotificationService {
   static final FlutterLocalNotificationsPlugin _plugin =
       FlutterLocalNotificationsPlugin();
 
-  static bool _pluginInitialized = false;
+  /// Inicialização do plugin em andamento (ou já concluída).
+  /// Guardar o Future evita inicializações concorrentes: quem
+  /// chega durante a inicialização aguarda a mesma operação, em
+  /// vez de chamar initialize() de novo em paralelo.
+  static Future<void>? _initFuture;
+
   static bool _workmanagerInitialized = false;
 
   /// Roteador global para abrir a tela certa ao tocar na notificação.
@@ -130,8 +146,21 @@ class NotificationService {
     }
   }
 
+  /// Aguarda a inicialização completa do plugin. Chamadas
+  /// simultâneas aguardam o mesmo Future; se a inicialização
+  /// falhar, o Future é descartado para a próxima chamada tentar
+  /// de novo.
   static Future<void> _ensurePluginInitialized() async {
-    if (_pluginInitialized) return;
+    _initFuture ??= _initializePlugin();
+    try {
+      await _initFuture;
+    } catch (_) {
+      _initFuture = null;
+      rethrow;
+    }
+  }
+
+  static Future<void> _initializePlugin() async {
     const androidSettings =
         AndroidInitializationSettings('@mipmap/launcher_icon');
     const settings = InitializationSettings(android: androidSettings);
@@ -149,11 +178,15 @@ class NotificationService {
         importance: Importance.high,
       ),
     );
-    _pluginInitialized = true;
   }
 
-  /// As notificações estão liberadas no Android?
+  /// As notificações estão liberadas no Android, segundo o sistema?
   /// (Em plataformas sem essa permissão, devolve true.)
+  ///
+  /// Atenção: em alguns aparelhos (ex.: Xiaomi/MIUI), esta consulta
+  /// pode devolver falso mesmo com as notificações liberadas nas
+  /// configurações. Por isso ela não é a única palavra: veja
+  /// [ensurePermission] e [permissionGranted].
   static Future<bool> _notificationsEnabled() async {
     final androidPlugin = _plugin.resolvePlatformSpecificImplementation<
         AndroidFlutterLocalNotificationsPlugin>();
@@ -161,35 +194,93 @@ class NotificationService {
     return await androidPlugin.areNotificationsEnabled() ?? false;
   }
 
-  /// Pede a permissão de notificações (Android 13+) sempre que ela
-  /// ainda não estiver concedida — a cada abertura do app, até o
-  /// usuário liberar. Dentro da mesma abertura, pede uma vez só
-  /// (com [force], pede mesmo assim: usado ao ligar o interruptor
-  /// nas configurações e no botão de teste).
-  static Future<void> requestPermissionIfNeeded({bool force = false}) async {
+  /// Guarda o estado da permissão confirmado em primeiro plano,
+  /// para a verificação em segundo plano não depender só de
+  /// areNotificationsEnabled() (que tem falsos negativos na MIUI).
+  static Future<void> _cachePermissionState(bool granted) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_keyPermissionGranted, granted);
+    } catch (_) {
+      // Sem cache, vale só a consulta ao sistema.
+    }
+  }
+
+  /// Estado atual da permissão, sem pedir nada ao usuário.
+  ///
+  /// Devolve true se o Android diz que está liberada ou se a última
+  /// conferência em primeiro plano confirmou a liberação (reserva
+  /// para aparelhos em que areNotificationsEnabled() falha).
+  static Future<bool> permissionGranted() async {
     try {
       await _ensurePluginInitialized();
-      if (await _notificationsEnabled()) return;
-      if (!force && _permissionRequestedThisSession) return;
-      _permissionRequestedThisSession = true;
+      if (await _notificationsEnabled()) {
+        await _cachePermissionState(true);
+        return true;
+      }
+      final prefs = await SharedPreferences.getInstance();
+      return prefs.getBool(_keyPermissionGranted) ?? false;
+    } catch (e) {
+      debugPrint('Erro ao conferir permissão de notificações: $e');
+      return false;
+    }
+  }
+
+  /// Garante a permissão de notificações (Android 13+) e devolve
+  /// se ela está liberada.
+  ///
+  /// Pede a permissão diretamente ao sistema — sem bloquear antes
+  /// em areNotificationsEnabled(), que em alguns aparelhos (MIUI)
+  /// devolve falso mesmo com a permissão liberada. Se o pedido
+  /// devolver false/null, a palavra final é a consulta ao sistema:
+  /// liberada em qualquer uma das duas, está liberada.
+  ///
+  /// Dentro da mesma abertura do app, o pedido é feito uma vez só
+  /// (com [force], pede mesmo assim: usado ao ligar o interruptor
+  /// nas configurações e no botão de teste).
+  static Future<bool> ensurePermission({bool force = false}) async {
+    try {
+      await _ensurePluginInitialized();
       final androidPlugin = _plugin.resolvePlatformSpecificImplementation<
           AndroidFlutterLocalNotificationsPlugin>();
-      await androidPlugin?.requestNotificationsPermission();
+      if (androidPlugin == null) return true;
+      if (!force && _permissionRequestedThisSession) {
+        return permissionGranted();
+      }
+      _permissionRequestedThisSession = true;
+      final granted = await androidPlugin.requestNotificationsPermission();
+      final enabled = granted == true || await _notificationsEnabled();
+      await _cachePermissionState(enabled);
+      return enabled;
     } catch (e) {
-      debugPrint('Erro ao pedir permissão de notificações: $e');
+      debugPrint('Erro ao garantir permissão de notificações: $e');
+      return permissionGranted();
+    }
+  }
+
+  /// Pede a permissão de notificações se ela ainda não estiver
+  /// concedida — a cada abertura do app, até o usuário liberar.
+  static Future<void> requestPermissionIfNeeded({bool force = false}) async {
+    await ensurePermission(force: force);
+  }
+
+  /// Abre a tela de configurações de notificação do app no
+  /// Android (via canal nativo na MainActivity), para o usuário
+  /// liberar a permissão quando o pedido direto não resolve.
+  static Future<void> openAppNotificationSettings() async {
+    try {
+      await _settingsChannel.invokeMethod<void>('openNotificationSettings');
+    } catch (e) {
+      debugPrint('Erro ao abrir configurações de notificação: $e');
     }
   }
 
   /// Dispara uma notificação de teste na hora (botão nas
-  /// configurações). Se a permissão ainda não estiver concedida,
-  /// pede primeiro. Devolve false se a permissão continuar negada.
+  /// configurações). Garante a permissão antes (pedindo de novo,
+  /// se preciso). Devolve false se a permissão continuar negada.
   static Future<bool> showTestNotification() async {
     try {
-      await _ensurePluginInitialized();
-      if (!await _notificationsEnabled()) {
-        await requestPermissionIfNeeded(force: true);
-        if (!await _notificationsEnabled()) return false;
-      }
+      if (!await ensurePermission(force: true)) return false;
       const details = NotificationDetails(
         android: AndroidNotificationDetails(
           _channelId,
@@ -292,8 +383,10 @@ class NotificationService {
       // Sem a permissão do Android, nenhuma notificação aparece —
       // e os marcadores não avançam, para nada se perder: quando a
       // permissão for concedida, a próxima verificação avisa.
-      await _ensurePluginInitialized();
-      if (!await _notificationsEnabled()) return;
+      // permissionGranted() também aceita o estado confirmado em
+      // primeiro plano, porque areNotificationsEnabled() tem
+      // falsos negativos em alguns aparelhos (MIUI).
+      if (!await permissionGranted()) return;
 
       if (Firebase.apps.isEmpty) {
         await Firebase.initializeApp();
