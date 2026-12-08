@@ -1165,7 +1165,7 @@ class AboutScreen extends StatelessWidget {
             ),
             const SizedBox(height: 6),
             Text(
-              'Versão 2.1',
+              'Versão 2.9',
               style: textTheme.bodySmall?.copyWith(
                 color: scheme.onSurfaceVariant,
               ),
@@ -3505,6 +3505,11 @@ class _NotificationSettingsCardState extends State<NotificationSettingsCard>
   /// false = bloqueada, null = ainda conferindo.
   bool? _permissionGranted;
 
+  /// Categoria "Novos itens" desativada nas configurações do
+  /// celular (o Android descarta os avisos mesmo com a permissão
+  /// concedida).
+  bool _channelBlocked = false;
+
   @override
   void initState() {
     super.initState();
@@ -3540,12 +3545,21 @@ class _NotificationSettingsCardState extends State<NotificationSettingsCard>
 
   Future<void> _refreshPermission() async {
     final granted = await NotificationService.permissionGranted();
+    final channelBlocked =
+        granted && await NotificationService.channelBlocked();
     if (!mounted) return;
-    setState(() => _permissionGranted = granted);
+    setState(() {
+      _permissionGranted = granted;
+      _channelBlocked = channelBlocked;
+    });
   }
 
   Future<void> _openSettings() async {
     await NotificationService.openAppNotificationSettings();
+  }
+
+  Future<void> _openChannelSettings() async {
+    await NotificationService.openChannelSettings();
   }
 
   Future<void> _onToggle(bool value) async {
@@ -3561,33 +3575,6 @@ class _NotificationSettingsCardState extends State<NotificationSettingsCard>
     final value = selection.first;
     setState(() => _types = value);
     await NotificationService.setTypes(value);
-  }
-
-  Future<void> _testNotification() async {
-    final ok = await NotificationService.showTestNotification();
-    if (!mounted) return;
-    await _refreshPermission();
-    if (!mounted) return;
-    if (ok) {
-      showMessage(
-        context,
-        'Notificação de teste enviada! Veja na barra de notificações.',
-      );
-    } else {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: const Text(
-            'Permissão negada. Libere as notificações do app nas '
-            'configurações do celular.',
-          ),
-          action: SnackBarAction(
-            label: 'Abrir configurações',
-            onPressed: _openSettings,
-          ),
-          duration: const Duration(seconds: 8),
-        ),
-      );
-    }
   }
 
   @override
@@ -3615,16 +3602,14 @@ class _NotificationSettingsCardState extends State<NotificationSettingsCard>
               value: _enabled,
               onChanged: _loaded ? _onToggle : null,
             ),
-            const SizedBox(height: 4),
-            Text(
-              _permissionGranted == null
-                  ? 'Permissão do Android: conferindo…'
-                  : _permissionGranted!
-                      ? 'Permissão do Android: liberada ✅'
-                      : 'Permissão do Android: bloqueada ❌',
-              style: const TextStyle(fontWeight: FontWeight.w600),
-            ),
+            // Aviso de permissão só quando há problema real: com
+            // tudo certo, o cartão fica limpo, sem linha de status.
             if (_permissionGranted == false) ...[
+              const SizedBox(height: 4),
+              const Text(
+                'Permissão do Android: bloqueada ❌',
+                style: TextStyle(fontWeight: FontWeight.w600),
+              ),
               const SizedBox(height: 4),
               const Text(
                 'Sem essa permissão, o Android não mostra os avisos. '
@@ -3633,6 +3618,26 @@ class _NotificationSettingsCardState extends State<NotificationSettingsCard>
               const SizedBox(height: 8),
               OutlinedButton.icon(
                 onPressed: _openSettings,
+                icon: const Icon(Icons.settings_outlined),
+                label: const Text('Abrir configurações'),
+              ),
+            ] else if (_channelBlocked) ...[
+              const SizedBox(height: 4),
+              const Text(
+                'Categoria "Novos itens" desativada ❌',
+                style: TextStyle(fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 4),
+              const Text(
+                'A permissão está liberada, mas a categoria de '
+                'avisos "Novos itens" está desligada nas '
+                'configurações — sem ela, o Android descarta as '
+                'notificações. Ative a categoria para receber os '
+                'avisos.',
+              ),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                onPressed: _openChannelSettings,
                 icon: const Icon(Icons.settings_outlined),
                 label: const Text('Abrir configurações'),
               ),
@@ -3663,12 +3668,6 @@ class _NotificationSettingsCardState extends State<NotificationSettingsCard>
                 onSelectionChanged: _loaded ? _onTypesChanged : null,
               ),
             ],
-            const SizedBox(height: 12),
-            OutlinedButton.icon(
-              onPressed: _loaded ? _testNotification : null,
-              icon: const Icon(Icons.notifications_active_outlined),
-              label: const Text('Testar notificação'),
-            ),
           ],
         ),
       ),
