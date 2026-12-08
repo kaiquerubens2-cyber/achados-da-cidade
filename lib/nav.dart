@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -112,27 +113,62 @@ void showMessage(BuildContext context, String message) {
 }
 
 Widget itemPhoto(ItemModel item, {double? height, double? width}) {
-  final url = item.imageUrl;
-  if (url != null && url.isNotEmpty) {
-    return Image.network(
-      url,
-      height: height,
-      width: width,
-      fit: BoxFit.cover,
-      errorBuilder: (context, error, stack) => _photoPlaceholder(height, width),
-    );
+  return _ItemImage(item: item, height: height, width: width);
+}
+
+/// Foto de um registro, com a seguinte prioridade:
+/// 1. foto em base64 guardada no Firestore (padrão atual);
+/// 2. URL legada (registros antigos do Firebase Storage);
+/// 3. caminho local legado (registros muito antigos, só neste aparelho);
+/// 4. placeholder, quando não há foto ou ela não pôde ser exibida.
+class _ItemImage extends StatelessWidget {
+  final ItemModel item;
+  final double? height;
+  final double? width;
+
+  const _ItemImage({required this.item, this.height, this.width});
+
+  @override
+  Widget build(BuildContext context) {
+    final base64 = item.imageBase64;
+    if (base64 != null && base64.isNotEmpty) {
+      try {
+        return Image.memory(
+          base64Decode(base64),
+          height: height,
+          width: width,
+          fit: BoxFit.cover,
+          errorBuilder: (context, error, stack) =>
+              _photoPlaceholder(height, width),
+        );
+      } catch (_) {
+        // Base64 inválido: cai para as próximas opções.
+      }
+    }
+    final url = item.imageUrl;
+    if (url != null && url.isNotEmpty) {
+      return Image.network(
+        url,
+        height: height,
+        width: width,
+        fit: BoxFit.cover,
+        errorBuilder: (context, error, stack) =>
+            _photoPlaceholder(height, width),
+      );
+    }
+    final path = item.imagePath;
+    if (path != null && path.isNotEmpty) {
+      return Image.file(
+        File(path),
+        height: height,
+        width: width,
+        fit: BoxFit.cover,
+        errorBuilder: (context, error, stack) =>
+            _photoPlaceholder(height, width),
+      );
+    }
+    return _photoPlaceholder(height, width);
   }
-  final path = item.imagePath;
-  if (path != null && path.isNotEmpty) {
-    return Image.file(
-      File(path),
-      height: height,
-      width: width,
-      fit: BoxFit.cover,
-      errorBuilder: (context, error, stack) => _photoPlaceholder(height, width),
-    );
-  }
-  return _photoPlaceholder(height, width);
 }
 
 Widget _photoPlaceholder(double? height, double? width) {
@@ -826,10 +862,13 @@ class _AddItemScreenState extends State<AddItemScreen> {
   }
 
   Future<void> _pickPhoto(ImageSource source) async {
+    // Comprime já na captura: a foto vai em base64 para o Firestore,
+    // que aceita no máximo 1 MB por documento.
     final image = await _picker.pickImage(
       source: source,
-      imageQuality: 80,
-      maxWidth: 1600,
+      imageQuality: 70,
+      maxWidth: 1024,
+      maxHeight: 1024,
     );
     if (image != null && mounted) {
       setState(() => _selectedImage = File(image.path));
@@ -850,9 +889,9 @@ class _AddItemScreenState extends State<AddItemScreen> {
     final id = const Uuid().v4();
 
     try {
-      String? imageUrl;
+      String? imageBase64;
       if (_selectedImage != null) {
-        imageUrl = await itemService.uploadPhoto(id, _selectedImage!);
+        imageBase64 = await itemService.encodePhoto(_selectedImage!);
       }
 
       final phone = onlyDigits(_phoneController.text);
@@ -865,7 +904,7 @@ class _AddItemScreenState extends State<AddItemScreen> {
         category: _category,
         type: _type,
         status: ItemModel.statusAberto,
-        imageUrl: imageUrl,
+        imageBase64: imageBase64,
         createdAt: DateTime.now(),
         authorId: auth.uid ?? '',
         authorName: auth.displayName,
