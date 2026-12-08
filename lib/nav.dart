@@ -1180,7 +1180,7 @@ class AboutScreen extends StatelessWidget {
             ),
             const SizedBox(height: 6),
             Text(
-              'Versão 3.0.1',
+              'Versão 3.0.1 • Atualizado em 08/12/2026',
               style: textTheme.bodySmall?.copyWith(
                 color: scheme.onSurfaceVariant,
               ),
