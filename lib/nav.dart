@@ -54,6 +54,10 @@ class AppRouter {
           builder: (context, state) =>
               ItemDetailScreen(itemId: state.pathParameters['id']!),
         ),
+        GoRoute(
+          path: '/sobre',
+          builder: (context, state) => const AboutScreen(),
+        ),
       ],
     );
   }
@@ -685,6 +689,16 @@ class WelcomeScreen extends StatelessWidget {
                       child: const Text('Continuar como visitante'),
                     ),
                   ],
+                  const SizedBox(height: 30),
+                  Text(
+                    'Criado por Kaique Rubens • Atalaia-AL',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: Colors.white.withValues(alpha: 0.85),
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
                     ],
                   ),
                 ),
@@ -727,6 +741,154 @@ class _WelcomeFeature extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Sobre o app (autoria)
+// ---------------------------------------------------------------------------
+
+/// Tela "Sobre o app": apresenta o criador e os canais de contato.
+class AboutScreen extends StatelessWidget {
+  const AboutScreen({super.key});
+
+  Future<void> _openInstagram(BuildContext context) async {
+    final uri = Uri.parse('https://instagram.com/kaique.rubens');
+    try {
+      final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (!ok && context.mounted) {
+        showMessage(context, 'Instagram: @kaique.rubens');
+      }
+    } catch (_) {
+      if (context.mounted) {
+        showMessage(context, 'Instagram: @kaique.rubens');
+      }
+    }
+  }
+
+  Future<void> _openEmail(BuildContext context) async {
+    final uri = Uri.parse(
+      'mailto:kaiquerubens2@gmail.com?subject=Achados%20da%20Cidade',
+    );
+    try {
+      final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (!ok && context.mounted) {
+        showMessage(context, 'E-mail: kaiquerubens2@gmail.com');
+      }
+    } catch (_) {
+      if (context.mounted) {
+        showMessage(context, 'E-mail: kaiquerubens2@gmail.com');
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('Sobre o app')),
+      body: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(24, 28, 24, 32),
+        child: Column(
+          children: [
+            appLogo(116),
+            const SizedBox(height: 20),
+            Text(
+              'Achados da Cidade',
+              textAlign: TextAlign.center,
+              style: textTheme.headlineSmall?.copyWith(
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              'Criado por Kaique Rubens',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Atalaia-AL • Brasil',
+              textAlign: TextAlign.center,
+              style: textTheme.bodyMedium?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 18),
+            Text(
+              'Um mapa colaborativo para recuperar o que a cidade perdeu '
+              '— feito por um atalaiense, para Atalaia.',
+              textAlign: TextAlign.center,
+              style: textTheme.bodyLarge?.copyWith(height: 1.45),
+            ),
+            const SizedBox(height: 28),
+            FilledButton.icon(
+              style: FilledButton.styleFrom(
+                backgroundColor: AppColors.gold,
+                foregroundColor: AppColors.navy,
+                minimumSize: const Size.fromHeight(52),
+                textStyle: const TextStyle(
+                  fontSize: 15.5,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              onPressed: () => _openInstagram(context),
+              icon: const Icon(Icons.camera_alt_outlined),
+              label: const Text('Seguir no Instagram'),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              '@kaique.rubens',
+              style: textTheme.bodySmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 14),
+            OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size.fromHeight(52),
+                textStyle: const TextStyle(
+                  fontSize: 15.5,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              onPressed: () => _openEmail(context),
+              icon: const Icon(Icons.mail_outline),
+              label: const Text('Falar com o criador'),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'kaiquerubens2@gmail.com',
+              style: textTheme.bodySmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 30),
+            Text(
+              'Buscar • Encontrar • Aproveitar',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+                color: Theme.of(context).brightness == Brightness.dark
+                    ? AppColors.goldBright
+                    : const Color(0xFF9A7B00),
+                letterSpacing: 0.4,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Versão 2.1',
+              style: textTheme.bodySmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1074,6 +1236,11 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
         actions: [
           IconButton(
+            icon: const Icon(Icons.info_outline),
+            tooltip: 'Sobre o app',
+            onPressed: () => context.push('/sobre'),
+          ),
+          IconButton(
             icon: const Icon(Icons.person_outline),
             tooltip: auth.isAuthenticated ? 'Meus registros' : 'Entrar',
             onPressed: () =>
@@ -1296,6 +1463,40 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                 ),
               ],
+            ),
+          ),
+        ),
+        // Marca d'água discreta de autoria (não intercepta toques).
+        Positioned(
+          left: 12,
+          bottom: 34,
+          child: IgnorePointer(
+            child: Container(
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              decoration: BoxDecoration(
+                color: AppColors.navy.withValues(alpha: 0.55),
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.travel_explore,
+                    size: 13,
+                    color: AppColors.goldBright,
+                  ),
+                  SizedBox(width: 5),
+                  Text(
+                    'Achados da Cidade • Kaique Rubens',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -2180,6 +2381,16 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
                   _contactCard(item),
               ],
             ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
+          child: Text(
+            'Achados da Cidade • criado por Kaique Rubens',
+            textAlign: TextAlign.center,
+            style: textTheme.bodySmall?.copyWith(
+              color: scheme.onSurfaceVariant,
+            ),
           ),
         ),
       ],
