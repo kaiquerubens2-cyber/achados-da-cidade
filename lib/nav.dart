@@ -19,6 +19,7 @@ import 'package:uuid/uuid.dart';
 import 'package:achados_da_cidade/models/item_model.dart';
 import 'package:achados_da_cidade/services/auth_service.dart';
 import 'package:achados_da_cidade/services/chat_service.dart';
+import 'package:achados_da_cidade/services/claim_service.dart';
 import 'package:achados_da_cidade/services/item_service.dart';
 import 'package:achados_da_cidade/services/match_service.dart';
 import 'package:achados_da_cidade/services/notification_service.dart';
@@ -160,18 +161,6 @@ String normalizeText(String text) {
   return result.replaceAll(RegExp(r'\s+'), ' ');
 }
 
-/// Confere se a resposta combina com o detalhe secreto cadastrado.
-bool proofMatches(String answer, String hint) {
-  final a = normalizeText(answer);
-  final h = normalizeText(hint);
-  if (a.isEmpty || h.isEmpty) return false;
-  if (a.contains(h) || h.contains(a)) return true;
-  final hintWords =
-      h.split(' ').where((w) => w.length >= 4).toSet();
-  final answerWords = a.split(' ').toSet();
-  return hintWords.intersection(answerWords).isNotEmpty;
-}
-
 String onlyDigits(String text) => text.replaceAll(RegExp(r'[^0-9]'), '');
 
 /// Formata um telefone brasileiro para exibição:
@@ -200,11 +189,11 @@ Widget itemPhoto(ItemModel item, {double? height, double? width}) {
   return _ItemImage(item: item, height: height, width: width);
 }
 
-/// Foto de um registro, com a seguinte prioridade:
-/// 1. foto em base64 guardada no Firestore (padrão atual);
-/// 2. URL legada (registros antigos do Firebase Storage);
-/// 3. caminho local legado (registros muito antigos, só neste aparelho);
-/// 4. placeholder, quando não há foto ou ela não pôde ser exibida.
+/// Foto de um registro: a foto em base64 guardada no Firestore.
+///
+/// URLs externas de imagem NÃO são mais carregadas (correção A7):
+/// um anúncio com URL arbitrária registraria o IP de quem abrisse
+/// a tela. Sem foto (ou com base64 inválido), mostra o placeholder.
 class _ItemImage extends StatelessWidget {
   final ItemModel item;
   final double? height;
@@ -226,30 +215,8 @@ class _ItemImage extends StatelessWidget {
               _photoPlaceholder(context, height, width),
         );
       } catch (_) {
-        // Base64 inválido: cai para as próximas opções.
+        // Base64 inválido: mostra o placeholder.
       }
-    }
-    final url = item.imageUrl;
-    if (url != null && url.isNotEmpty) {
-      return Image.network(
-        url,
-        height: height,
-        width: width,
-        fit: BoxFit.cover,
-        errorBuilder: (context, error, stack) =>
-            _photoPlaceholder(context, height, width),
-      );
-    }
-    final path = item.imagePath;
-    if (path != null && path.isNotEmpty) {
-      return Image.file(
-        File(path),
-        height: height,
-        width: width,
-        fit: BoxFit.cover,
-        errorBuilder: (context, error, stack) =>
-            _photoPlaceholder(context, height, width),
-      );
     }
     return _photoPlaceholder(context, height, width);
   }
@@ -1051,6 +1018,28 @@ class AboutScreen extends StatelessWidget {
     }
   }
 
+  Future<void> _openPrivacyPolicy(BuildContext context) async {
+    final uri = Uri.parse(
+      'https://kaiquerubens2-cyber.github.io/achados-da-cidade/privacidade.html',
+    );
+    try {
+      final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (!ok && context.mounted) {
+        showMessage(
+          context,
+          'Política de Privacidade: kaiquerubens2-cyber.github.io/achados-da-cidade/privacidade.html',
+        );
+      }
+    } catch (_) {
+      if (context.mounted) {
+        showMessage(
+          context,
+          'Política de Privacidade: kaiquerubens2-cyber.github.io/achados-da-cidade/privacidade.html',
+        );
+      }
+    }
+  }
+
   Future<void> _openEmail(BuildContext context) async {
     final uri = Uri.parse(
       'mailto:kaiquerubens2@gmail.com?subject=Achados%20da%20Cidade',
@@ -1150,6 +1139,19 @@ class AboutScreen extends StatelessWidget {
                 color: scheme.onSurfaceVariant,
               ),
             ),
+            const SizedBox(height: 14),
+            OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size.fromHeight(52),
+                textStyle: const TextStyle(
+                  fontSize: 15.5,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              onPressed: () => _openPrivacyPolicy(context),
+              icon: const Icon(Icons.privacy_tip_outlined),
+              label: const Text('Política de Privacidade'),
+            ),
             const SizedBox(height: 30),
             Text(
               'Buscar • Encontrar • Aproveitar',
@@ -1165,7 +1167,7 @@ class AboutScreen extends StatelessWidget {
             ),
             const SizedBox(height: 6),
             Text(
-              'Versão 2.9',
+              'Versão 3.0',
               style: textTheme.bodySmall?.copyWith(
                 color: scheme.onSurfaceVariant,
               ),
@@ -1411,12 +1413,15 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _onlyReward = false;
 
   LatLng _center = kAtalaia;
-  bool _locationReady = false;
+  final MapController _mapController = MapController();
+  bool _locating = false;
 
   @override
   void initState() {
     super.initState();
-    _resolveLocation();
+    // A localização NÃO é buscada ao abrir (correção A6): o mapa
+    // começa no centro de Atalaia e o GPS só é usado quando a
+    // pessoa toca no botão de localizar.
     // Com a tela inicial visível: pede a permissão de notificações
     // (se ainda não estiver liberada) e roda uma verificação
     // imediata, para itens, matches e mensagens recentes avisarem
@@ -1427,11 +1432,27 @@ class _HomeScreenState extends State<HomeScreen> {
     });
   }
 
+  @override
+  void dispose() {
+    _mapController.dispose();
+    super.dispose();
+  }
+
+  /// Centraliza o mapa na localização atual. Só roda quando a
+  /// pessoa toca no botão de localizar — nunca automaticamente.
   Future<void> _resolveLocation() async {
+    if (_locating) return;
+    setState(() => _locating = true);
     try {
       final serviceEnabled = await Geolocator.isLocationServiceEnabled();
       if (!serviceEnabled) {
-        if (mounted) setState(() => _locationReady = true);
+        if (mounted) {
+          showMessage(
+            context,
+            'A localização do aparelho está desligada. '
+            'Ative o GPS para usar este botão.',
+          );
+        }
         return;
       }
       var permission = await Geolocator.checkPermission();
@@ -1440,20 +1461,32 @@ class _HomeScreenState extends State<HomeScreen> {
       }
       if (permission == LocationPermission.denied ||
           permission == LocationPermission.deniedForever) {
-        if (mounted) setState(() => _locationReady = true);
+        if (mounted) {
+          showMessage(
+            context,
+            'Sem permissão de localização. Você pode liberar nas '
+            'configurações do aparelho.',
+          );
+        }
         return;
       }
       final position = await Geolocator.getCurrentPosition(
         timeLimit: const Duration(seconds: 8),
       );
       if (mounted) {
-        setState(() {
-          _center = LatLng(position.latitude, position.longitude);
-          _locationReady = true;
-        });
+        final point = LatLng(position.latitude, position.longitude);
+        setState(() => _center = point);
+        _mapController.move(point, 15);
       }
     } catch (_) {
-      if (mounted) setState(() => _locationReady = true);
+      if (mounted) {
+        showMessage(
+          context,
+          'Não foi possível obter sua localização agora.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _locating = false);
     }
   }
 
@@ -1845,9 +1878,6 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _buildMap(List<ItemModel> items) {
-    if (!_locationReady) {
-      return const Center(child: CircularProgressIndicator());
-    }
     final markers = items
         .map((item) => itemMarker(
               item,
@@ -1858,6 +1888,7 @@ class _HomeScreenState extends State<HomeScreen> {
     return Stack(
       children: [
         FlutterMap(
+          mapController: _mapController,
           options: MapOptions(
             initialCenter: _center,
             initialZoom: 14,
@@ -1942,6 +1973,30 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
         ),
+        // Botão de localizar: o GPS só é usado neste toque.
+        Positioned(
+          right: 12,
+          bottom: 38,
+          child: Material(
+            color: Colors.white.withValues(alpha: 0.94),
+            shape: const CircleBorder(),
+            elevation: 3,
+            child: IconButton(
+              tooltip: 'Usar minha localização',
+              onPressed: _locating ? null : _resolveLocation,
+              icon: _locating
+                  ? const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(
+                      Icons.my_location,
+                      color: AppColors.navy,
+                    ),
+            ),
+          ),
+        ),
       ],
     );
   }
@@ -2020,8 +2075,12 @@ class _AddItemScreenState extends State<AddItemScreen> {
   String _type = ItemModel.typeEncontrado;
   String _category = ItemModel.categories.last;
 
+  /// O pin começa no centro de Atalaia. O GPS só é usado quando a
+  /// pessoa toca em "Usar minha localização" (correção A6) — o
+  /// formulário nunca publica a posição atual por padrão.
   LatLng _selectedLocation = kAtalaia;
-  bool _gettingLocation = true;
+  final MapController _addMapController = MapController();
+  bool _gettingLocation = false;
 
   File? _selectedImage;
   final ImagePicker _picker = ImagePicker();
@@ -2031,7 +2090,6 @@ class _AddItemScreenState extends State<AddItemScreen> {
   @override
   void initState() {
     super.initState();
-    _setCurrentLocation();
     _loadSavedPhone();
   }
 
@@ -2043,6 +2101,7 @@ class _AddItemScreenState extends State<AddItemScreen> {
     _rewardController.dispose();
     _proofController.dispose();
     _phoneController.dispose();
+    _addMapController.dispose();
     super.dispose();
   }
 
@@ -2054,21 +2113,64 @@ class _AddItemScreenState extends State<AddItemScreen> {
     }
   }
 
+  /// Move o pin para a localização atual. Só roda no toque do
+  /// botão "Usar minha localização".
   Future<void> _setCurrentLocation() async {
+    if (_gettingLocation) return;
+    setState(() => _gettingLocation = true);
     try {
+      final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+      if (!serviceEnabled) {
+        if (mounted) {
+          showMessage(
+            context,
+            'A localização do aparelho está desligada. '
+            'Você pode marcar o local tocando no mapa.',
+          );
+        }
+        return;
+      }
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+      if (permission == LocationPermission.denied ||
+          permission == LocationPermission.deniedForever) {
+        if (mounted) {
+          showMessage(
+            context,
+            'Sem permissão de localização. Você pode marcar o '
+            'local tocando no mapa.',
+          );
+        }
+        return;
+      }
       final position = await Geolocator.getCurrentPosition(
         timeLimit: const Duration(seconds: 8),
       );
       if (mounted) {
-        setState(() {
-          _selectedLocation = LatLng(position.latitude, position.longitude);
-          _gettingLocation = false;
-        });
+        final point = LatLng(position.latitude, position.longitude);
+        setState(() => _selectedLocation = point);
+        _addMapController.move(point, 15);
       }
     } catch (_) {
+      if (mounted) {
+        showMessage(
+          context,
+          'Não foi possível obter sua localização agora. '
+          'Você pode marcar o local tocando no mapa.',
+        );
+      }
+    } finally {
       if (mounted) setState(() => _gettingLocation = false);
     }
   }
+
+  /// O detalhe secreto é obrigatório para itens encontrados das
+  /// categorias sensíveis (Documentos, Carteira/Bolsa, Eletrônicos).
+  bool get _proofRequired =>
+      _type == ItemModel.typeEncontrado &&
+      ItemModel.sensitiveCategories.contains(_category);
 
   Future<void> _pickPhoto(ImageSource source) async {
     // Comprime já na captura: a foto vai em base64 para o Firestore,
@@ -2104,30 +2206,46 @@ class _AddItemScreenState extends State<AddItemScreen> {
       }
 
       final phone = onlyDigits(_phoneController.text);
+
+      // Nome público do autor: o nome cadastrado na conta, nunca a
+      // parte do e-mail (que vazaria o endereço). Limite de 60
+      // caracteres, como exigem as regras.
+      final rawName = auth.user?.displayName?.trim() ?? '';
+      final authorName = rawName.isEmpty
+          ? 'Usuário'
+          : (rawName.length > 60 ? rawName.substring(0, 60) : rawName);
+
+      // Documento público: coordenadas arredondadas para a grade
+      // de ~250 m. As coordenadas exatas vão para os dados
+      // privados, junto com o detalhe secreto e o telefone.
       final item = ItemModel(
         id: id,
         title: _titleController.text.trim(),
         description: _descriptionController.text.trim(),
-        latitude: _selectedLocation.latitude,
-        longitude: _selectedLocation.longitude,
+        latitude: ItemModel.roundToGrid(_selectedLocation.latitude),
+        longitude: ItemModel.roundToGrid(_selectedLocation.longitude),
         category: _category,
         type: _type,
         status: ItemModel.statusAberto,
         imageBase64: imageBase64,
         createdAt: DateTime.now(),
         authorId: auth.uid ?? '',
-        authorName: auth.displayName,
-        contactPhone: phone,
-        proofHint: _proofController.text.trim().isEmpty
-            ? null
-            : _proofController.text.trim(),
+        authorName: authorName,
         neighborhood: _neighborhoodController.text.trim().isEmpty
             ? null
             : _neighborhoodController.text.trim(),
         reward: _offerReward ? _rewardController.text.trim() : '',
       );
+      final priv = ItemPrivateData(
+        proofHint: _proofController.text.trim().isEmpty
+            ? null
+            : _proofController.text.trim(),
+        exactLatitude: _selectedLocation.latitude,
+        exactLongitude: _selectedLocation.longitude,
+        contactPhone: phone,
+      );
 
-      await itemService.addItem(item);
+      await itemService.createItem(item, priv);
 
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('whatsapp', phone);
@@ -2198,9 +2316,11 @@ class _AddItemScreenState extends State<AddItemScreen> {
             const SizedBox(height: 16),
             TextFormField(
               controller: _titleController,
+              maxLength: 80,
               decoration: const InputDecoration(
                 labelText: 'Título (ex.: Carteira preta, Chave com chaveiro azul)',
                 prefixIcon: Icon(Icons.title_outlined),
+                counterText: '',
               ),
               validator: (value) => value == null || value.trim().isEmpty
                   ? 'Informe um título'
@@ -2209,11 +2329,13 @@ class _AddItemScreenState extends State<AddItemScreen> {
             const SizedBox(height: 14),
             TextFormField(
               controller: _descriptionController,
+              maxLength: 500,
               decoration: const InputDecoration(
                 labelText: 'Descrição',
                 hintText: 'Conte onde e como foi, sem revelar detalhes '
                     'que só o dono sabe.',
                 prefixIcon: Icon(Icons.notes_outlined),
+                counterText: '',
               ),
               maxLines: 3,
             ),
@@ -2231,12 +2353,49 @@ class _AddItemScreenState extends State<AddItemScreen> {
                 if (value != null) setState(() => _category = value);
               },
             ),
+            if (_category == 'Documentos') ...[
+              const SizedBox(height: 10),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Colors.amber.shade50,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: Colors.amber.shade200),
+                ),
+                child: const Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(
+                      Icons.warning_amber_outlined,
+                      size: 20,
+                      color: Color(0xFF92400E),
+                    ),
+                    SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Nunca fotografe números de documentos. '
+                        'Fotografe só a capa ou cubra os dados '
+                        'pessoais antes de publicar.',
+                        style: TextStyle(
+                          color: Color(0xFF92400E),
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
             const SizedBox(height: 14),
             TextFormField(
               controller: _neighborhoodController,
+              maxLength: 60,
               decoration: const InputDecoration(
                 labelText: 'Bairro ou ponto de referência (opcional)',
                 prefixIcon: Icon(Icons.place_outlined),
+                counterText: '',
               ),
             ),
             const SizedBox(height: 6),
@@ -2254,10 +2413,12 @@ class _AddItemScreenState extends State<AddItemScreen> {
             if (_offerReward) ...[
               TextFormField(
                 controller: _rewardController,
+                maxLength: 60,
                 decoration: const InputDecoration(
                   labelText: 'Valor ou descrição (ex.: R\$ 50)',
                   hintText: 'Opcional — pode combinar depois pelo WhatsApp',
                   prefixIcon: Icon(Icons.attach_money),
+                  counterText: '',
                 ),
               ),
               const SizedBox(height: 4),
@@ -2359,7 +2520,10 @@ class _AddItemScreenState extends State<AddItemScreen> {
             ),
             const SizedBox(height: 4),
             Text(
-              'Toque no mapa para marcar o local exato.',
+              'O local aproximado (região) fica público no mapa. '
+              'Marque um ponto de referência próximo, como uma '
+              'praça ou comércio — não a sua casa. O local exato '
+              'só é compartilhado no chat, depois da comprovação.',
               style: TextStyle(
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
                 fontSize: 13,
@@ -2376,57 +2540,80 @@ class _AddItemScreenState extends State<AddItemScreen> {
               ),
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(20),
-                child: _gettingLocation
-                    ? const Center(child: CircularProgressIndicator())
-                    : FlutterMap(
-                        options: MapOptions(
-                          initialCenter: _selectedLocation,
-                          initialZoom: 15,
-                          onTap: (tapPosition, point) {
-                            setState(() => _selectedLocation = point);
-                          },
-                        ),
-                        children: [
-                          esriTileLayer(),
-                          MarkerLayer(
-                            markers: [
-                              Marker(
-                                point: _selectedLocation,
-                                width: 56,
-                                height: 56,
-                                child: mapPin(
-                                  color: AppColors.navy,
-                                  icon: Icons.location_on,
-                                ),
-                              ),
-                            ],
+                child: FlutterMap(
+                  mapController: _addMapController,
+                  options: MapOptions(
+                    initialCenter: _selectedLocation,
+                    initialZoom: 15,
+                    onTap: (tapPosition, point) {
+                      setState(() => _selectedLocation = point);
+                    },
+                  ),
+                  children: [
+                    esriTileLayer(),
+                    MarkerLayer(
+                      markers: [
+                        Marker(
+                          point: _selectedLocation,
+                          width: 56,
+                          height: 56,
+                          child: mapPin(
+                            color: AppColors.navy,
+                            icon: Icons.location_on,
                           ),
-                          mapAttribution(),
-                        ],
-                      ),
+                        ),
+                      ],
+                    ),
+                    mapAttribution(),
+                  ],
+                ),
               ),
             ),
             Align(
               alignment: Alignment.centerRight,
               child: TextButton.icon(
-                onPressed: () {
-                  setState(() => _gettingLocation = true);
-                  _setCurrentLocation();
-                },
-                icon: const Icon(Icons.my_location, size: 16),
-                label: const Text('Usar minha localização'),
+                onPressed: _gettingLocation ? null : _setCurrentLocation,
+                icon: _gettingLocation
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.my_location, size: 16),
+                label: Text(
+                  _gettingLocation
+                      ? 'Buscando localização...'
+                      : 'Usar minha localização',
+                ),
               ),
             ),
             const SizedBox(height: 10),
             TextFormField(
               controller: _proofController,
-              decoration: const InputDecoration(
-                labelText: 'Detalhe secreto (opcional)',
-                hintText: 'Algo que só o dono sabe. Não aparece '
-                    'publicamente: serve para confirmar a posse.',
-                prefixIcon: Icon(Icons.lock_outline),
+              maxLength: 200,
+              decoration: InputDecoration(
+                labelText: _proofRequired
+                    ? 'Detalhe secreto (obrigatório)'
+                    : 'Detalhe secreto (opcional, recomendado)',
+                hintText: _proofRequired
+                    ? 'Obrigatório neste tipo de item: algo que só '
+                        'o dono sabe (ex.: o que tinha dentro, uma '
+                        'marca específica).'
+                    : 'Algo que só o dono sabe. Não aparece '
+                        'publicamente: serve para confirmar a posse.',
+                prefixIcon: const Icon(Icons.lock_outline),
+                counterText: '',
               ),
               maxLines: 2,
+              validator: (value) {
+                if (_proofRequired &&
+                    (value == null || value.trim().isEmpty)) {
+                  return 'Informe um detalhe secreto: ele é '
+                      'obrigatório para itens encontrados desta '
+                      'categoria.';
+                }
+                return null;
+              },
             ),
             const SizedBox(height: 14),
             TextFormField(
@@ -2439,7 +2626,7 @@ class _AddItemScreenState extends State<AddItemScreen> {
               ),
               validator: (value) {
                 final digits = onlyDigits(value ?? '');
-                if (digits.length < 10) {
+                if (digits.length < 10 || digits.length > 11) {
                   return 'Informe um WhatsApp válido com DDD';
                 }
                 return null;
@@ -2447,8 +2634,9 @@ class _AddItemScreenState extends State<AddItemScreen> {
             ),
             const SizedBox(height: 6),
             Text(
-              'Seu número só aparece para quem comprovar ser o dono '
-              '(ou para você, se alguém achar seu item).',
+              'Seu número fica guardado em área privada e só é '
+              'liberado depois que você aprovar a comprovação de '
+              'posse de quem reivindicar o item.',
               style: TextStyle(
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
                 fontSize: 12,
@@ -2544,14 +2732,66 @@ class ItemDetailScreen extends StatefulWidget {
 }
 
 class _ItemDetailScreenState extends State<ItemDetailScreen> {
-  bool _contactRevealed = false;
   bool _working = false;
   bool _openingChat = false;
+  bool _sendingClaim = false;
+  String? _decidingClaimId;
 
-  /// Abre o chat interno com o autor do item (após a prova de posse).
-  /// Sem login, leva para a tela de entrada: conversar pelo app
-  /// exige conta, para ninguém precisar expor o WhatsApp.
-  Future<void> _openChat(ItemModel item) async {
+  final ClaimService _claimService = ClaimService();
+
+  /// Stream da minha reivindicação, criado uma vez por uid.
+  Stream<ItemClaim?>? _myClaimStream;
+  String? _myClaimStreamUid;
+
+  /// Telefone liberado após a aprovação (buscado uma vez).
+  String? _approvedPhone;
+  bool _phoneFetchStarted = false;
+
+  /// Dados privados do item (só o autor consegue ler), buscados
+  /// uma vez para mostrar o detalhe secreto na conferência das
+  /// reivindicações.
+  Future<ItemPrivateData?>? _privateFuture;
+  String? _privateFutureItemId;
+
+  /// Stream das reivindicações recebidas (visão do autor), criado
+  /// uma única vez por item.
+  Stream<List<ItemClaim>>? _authorClaimsStream;
+  String? _authorClaimsItemId;
+
+  Stream<List<ItemClaim>> _ensureAuthorClaimsStream(String itemId) {
+    if (_authorClaimsStream == null || _authorClaimsItemId != itemId) {
+      _authorClaimsItemId = itemId;
+      _authorClaimsStream = _claimService.itemClaimsStream(itemId);
+    }
+    return _authorClaimsStream!;
+  }
+
+  Stream<ItemClaim?> _ensureMyClaimStream(String? uid, String itemId) {
+    if (_myClaimStream == null || _myClaimStreamUid != uid) {
+      _myClaimStreamUid = uid;
+      _myClaimStream = _claimService.myClaimStream(itemId);
+    }
+    return _myClaimStream!;
+  }
+
+  Future<ItemPrivateData?> _ensurePrivateFuture(ItemModel item) {
+    if (_privateFuture == null || _privateFutureItemId != item.id) {
+      _privateFutureItemId = item.id;
+      _privateFuture =
+          context.read<ItemService>().fetchPrivateData(item.id);
+    }
+    return _privateFuture!;
+  }
+
+  /// Abre o chat interno com [otherUid] sobre este item. Usado
+  /// depois da aprovação da reivindicação, nos dois sentidos:
+  /// quem reivindicou fala com o autor, e o autor fala com quem
+  /// reivindicou. Sem login, leva para a tela de entrada.
+  Future<void> _openChatWith(
+    ItemModel item,
+    String otherUid,
+    String otherName,
+  ) async {
     final auth = context.read<AuthService>();
     if (!auth.isAuthenticated) {
       showMessage(
@@ -2561,7 +2801,7 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
       context.push('/login');
       return;
     }
-    if (item.authorId.trim().isEmpty) {
+    if (otherUid.trim().isEmpty) {
       showMessage(
         context,
         'Este registro antigo não tem autor identificado para conversar.',
@@ -2572,8 +2812,8 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
     try {
       final chatId = await ChatService().openChat(
         item: item,
-        otherUid: item.authorId,
-        otherName: item.authorName,
+        otherUid: otherUid,
+        otherName: otherName,
       );
       if (mounted) context.push('/chat/$chatId');
     } on ChatException catch (e) {
@@ -2583,10 +2823,17 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
     }
   }
 
-  Future<void> _startClaim(ItemModel item) async {
-    final hint = item.proofHint;
-    if (hint == null || hint.trim().isEmpty) {
-      setState(() => _contactRevealed = true);
+  /// Diálogo da reivindicação: a pessoa descreve um detalhe que
+  /// só o dono sabe. A resposta vai para o autor conferir — o
+  /// contato NÃO é liberado aqui (correção A1/A2).
+  Future<void> _claimDialog(ItemModel item, {ItemClaim? retryOf}) async {
+    final auth = context.read<AuthService>();
+    if (!auth.isAuthenticated) {
+      showMessage(
+        context,
+        'Entre na sua conta para reivindicar o item.',
+      );
+      context.push('/login');
       return;
     }
 
@@ -2594,21 +2841,33 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('Confirme que é seu'),
+        title: Text(
+          retryOf == null
+              ? (item.isFound ? 'Confirme que é seu' : 'Você achou este item?')
+              : 'Tentar de novo',
+        ),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text(
-              'Descreva um detalhe do item que só o dono saberia '
-              '(ex.: o que tinha dentro, uma marca, uma cor específica).',
+            Text(
+              item.isFound
+                  ? 'Descreva um detalhe do item que só o dono '
+                      'saberia (ex.: o que tinha dentro, uma marca, '
+                      'uma cor específica). Quem achou o item vai '
+                      'conferir sua resposta.'
+                  : 'Conte como você reconhece o item (um detalhe '
+                      'que só quem está com ele sabe). Quem perdeu '
+                      'vai conferir sua resposta.',
             ),
             const SizedBox(height: 12),
             TextField(
               controller: controller,
+              maxLength: 200,
               decoration: const InputDecoration(
                 labelText: 'Detalhe do item',
                 prefixIcon: Icon(Icons.lock_outline),
+                counterText: '',
               ),
               maxLines: 2,
             ),
@@ -2621,23 +2880,83 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
           ),
           ElevatedButton(
             onPressed: () => Navigator.pop(dialogContext, true),
-            child: const Text('Confirmar'),
+            child: const Text('Enviar'),
           ),
         ],
       ),
     );
 
     if (confirmed != true || !mounted) return;
-
-    if (proofMatches(controller.text, hint)) {
-      setState(() => _contactRevealed = true);
-      showMessage(context, 'Detalhe confirmado! Contato liberado.');
-    } else {
-      showMessage(
-        context,
-        'O detalhe não confere. Tente lembrar de algo específico do item.',
-      );
+    if (controller.text.trim().isEmpty) {
+      showMessage(context, 'Descreva um detalhe do item para continuar.');
+      return;
     }
+
+    setState(() => _sendingClaim = true);
+    try {
+      if (retryOf == null) {
+        await _claimService.createClaim(
+          itemId: item.id,
+          answer: controller.text,
+        );
+      } else {
+        await _claimService.retryClaim(
+          itemId: item.id,
+          answer: controller.text,
+          currentAttempts: retryOf.attempts,
+        );
+      }
+      if (mounted) {
+        showMessage(
+          context,
+          'Reivindicação enviada! Você será avisado quando houver '
+          'resposta.',
+        );
+      }
+    } on ClaimException catch (e) {
+      if (mounted) showMessage(context, e.message);
+    } finally {
+      if (mounted) setState(() => _sendingClaim = false);
+    }
+  }
+
+  /// O autor aprova ou recusa uma reivindicação pendente.
+  Future<void> _decideClaim(
+    ItemModel item,
+    ItemClaim claim,
+    bool approve,
+  ) async {
+    setState(() => _decidingClaimId = claim.claimerId);
+    try {
+      if (approve) {
+        await _claimService.approveClaim(item.id, claim.claimerId);
+        if (mounted) {
+          showMessage(
+            context,
+            'Reivindicação aprovada! O contato foi liberado para '
+            '${claim.claimerName}.',
+          );
+        }
+      } else {
+        await _claimService.refuseClaim(item.id, claim.claimerId);
+        if (mounted) {
+          showMessage(context, 'Reivindicação recusada.');
+        }
+      }
+    } on ClaimException catch (e) {
+      if (mounted) showMessage(context, e.message);
+    } finally {
+      if (mounted) setState(() => _decidingClaimId = null);
+    }
+  }
+
+  /// Busca o telefone liberado depois da aprovação (uma vez só).
+  void _loadApprovedPhone(ItemModel item) {
+    if (_phoneFetchStarted) return;
+    _phoneFetchStarted = true;
+    context.read<ItemService>().fetchContactPhone(item.id).then((phone) {
+      if (mounted) setState(() => _approvedPhone = phone);
+    });
   }
 
   Future<void> _changeStatus(ItemModel item, String status) async {
@@ -2856,6 +3175,26 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
                   ),
                 ),
               ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Icon(
+                    Icons.place_outlined,
+                    size: 15,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 4),
+                  Expanded(
+                    child: Text(
+                      'Local aproximado (região). O ponto exato é '
+                      'combinado no chat, depois da comprovação.',
+                      style: textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
               const SizedBox(height: 20),
               if (item.isReturned)
                 Container(
@@ -2917,26 +3256,12 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
                   label: const Text('Excluir registro'),
                 ),
               ] else if (item.isOpen) ...[
-                if (!_contactRevealed)
-                  FilledButton.icon(
-                    style: FilledButton.styleFrom(
-                      backgroundColor: AppColors.gold,
-                      foregroundColor: AppColors.navy,
-                      minimumSize: const Size.fromHeight(54),
-                      textStyle: const TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                    onPressed: () => _startClaim(item),
-                    icon: Icon(
-                        item.isFound ? Icons.pan_tool : Icons.volunteer_activism),
-                    label: Text(item.isFound ? 'É meu!' : 'Eu achei!'),
-                  )
-                else
-                  _contactCard(item),
+                _claimArea(context, item, auth),
               ],
-              if (isAuthor) _itemConversations(context, item, auth),
+              if (isAuthor) ...[
+                _authorClaims(context, item),
+                _itemConversations(context, item, auth),
+              ],
               if (matches.isNotEmpty) ...[
                 const SizedBox(height: 20),
                 Row(
@@ -3047,8 +3372,8 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
     );
   }
 
-  Future<void> _openWhatsApp(ItemModel item) async {
-    final digits = onlyDigits(item.contactPhone);
+  Future<void> _openWhatsApp(ItemModel item, String phone) async {
+    final digits = onlyDigits(phone);
     final waNumber =
         (digits.length == 10 || digits.length == 11) ? '55$digits' : digits;
     final message = "Olá! Vi seu registro no Achados da Cidade "
@@ -3066,9 +3391,521 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
       showMessage(
         context,
         'Não foi possível abrir o WhatsApp. '
-        'Número: ${formatPhoneBr(item.contactPhone)}',
+        'Número: ${formatPhoneBr(phone)}',
       );
     }
+  }
+
+  /// Área de reivindicação para quem NÃO é o autor do item.
+  /// O contato só aparece com a reivindicação aprovada pelo autor
+  /// — a liberação é imposta pelas regras do Firestore.
+  Widget _claimArea(BuildContext context, ItemModel item, AuthService auth) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+
+    if (!auth.isAuthenticated) {
+      return Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: scheme.surfaceContainerHighest,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: scheme.outlineVariant),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              item.isFound
+                  ? 'Este item é seu?'
+                  : 'Você achou este item?',
+              style: textTheme.titleSmall
+                  ?.copyWith(fontWeight: FontWeight.w800),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Entre na sua conta para reivindicar o item com '
+              'segurança. O contato só é liberado depois da '
+              'comprovação de posse.',
+              style: textTheme.bodySmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 12),
+            FilledButton.icon(
+              style: FilledButton.styleFrom(
+                backgroundColor: AppColors.gold,
+                foregroundColor: AppColors.navy,
+                minimumSize: const Size.fromHeight(50),
+                textStyle: const TextStyle(
+                  fontSize: 15.5,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              onPressed: () => context.push('/login'),
+              icon: const Icon(Icons.login),
+              label: const Text('Entrar para reivindicar'),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return StreamBuilder<ItemClaim?>(
+      stream: _ensureMyClaimStream(auth.uid, item.id),
+      builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          return Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: scheme.surfaceContainerHighest,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: scheme.outlineVariant),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Não foi possível carregar sua reivindicação.',
+                  style: textTheme.bodyMedium,
+                ),
+                TextButton(
+                  onPressed: () {
+                    setState(() {
+                      _myClaimStream =
+                          _claimService.myClaimStream(item.id);
+                    });
+                  },
+                  child: const Text('Tentar de novo'),
+                ),
+              ],
+            ),
+          );
+        }
+        if (snapshot.connectionState == ConnectionState.waiting &&
+            !snapshot.hasData) {
+          return const Padding(
+            padding: EdgeInsets.symmetric(vertical: 12),
+            child: Center(child: CircularProgressIndicator()),
+          );
+        }
+
+        final claim = snapshot.data;
+        if (claim == null) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              FilledButton.icon(
+                style: FilledButton.styleFrom(
+                  backgroundColor: AppColors.gold,
+                  foregroundColor: AppColors.navy,
+                  minimumSize: const Size.fromHeight(54),
+                  textStyle: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                onPressed: _sendingClaim ? null : () => _claimDialog(item),
+                icon: _sendingClaim
+                    ? const SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : Icon(
+                        item.isFound
+                            ? Icons.pan_tool
+                            : Icons.volunteer_activism,
+                      ),
+                label: Text(item.isFound ? 'É meu!' : 'Eu achei!'),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Você descreve um detalhe que só o dono sabe e '
+                'quem publicou confere. O contato só é liberado '
+                'depois da aprovação.',
+                textAlign: TextAlign.center,
+                style: textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          );
+        }
+
+        if (claim.isPending) {
+          return _claimStatusCard(
+            context,
+            icon: Icons.hourglass_top_outlined,
+            title: 'Reivindicação enviada',
+            body: 'Aguardando a resposta de quem publicou. '
+                'Você será avisado quando houver novidade.',
+          );
+        }
+
+        if (claim.isRefused) {
+          final left = claim.attemptsLeft;
+          return _claimStatusCard(
+            context,
+            icon: Icons.cancel_outlined,
+            title: 'Sua comprovação não foi aceita',
+            body: left > 0
+                ? 'Tente lembrar de outro detalhe específico do '
+                    'item. Você ainda tem '
+                    '${left == 1 ? '1 tentativa' : '$left tentativas'}.'
+                : 'Você já usou as 3 tentativas para este item.',
+            action: left > 0
+                ? FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: AppColors.gold,
+                      foregroundColor: AppColors.navy,
+                      minimumSize: const Size.fromHeight(50),
+                      textStyle: const TextStyle(
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    onPressed: _sendingClaim
+                        ? null
+                        : () => _claimDialog(item, retryOf: claim),
+                    icon: const Icon(Icons.replay),
+                    label: const Text('Tentar de novo'),
+                  )
+                : null,
+          );
+        }
+
+        // Aprovada: busca o telefone liberado e mostra o contato.
+        _loadApprovedPhone(item);
+        return _contactCard(item, _approvedPhone);
+      },
+    );
+  }
+
+  Widget _claimStatusCard(
+    BuildContext context, {
+    required IconData icon,
+    required String title,
+    required String body,
+    Widget? action,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: scheme.outlineVariant),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(icon, size: 20, color: scheme.primary),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  title,
+                  style: textTheme.titleSmall
+                      ?.copyWith(fontWeight: FontWeight.w800),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            body,
+            style: textTheme.bodySmall?.copyWith(
+              color: scheme.onSurfaceVariant,
+            ),
+          ),
+          if (action != null) ...[
+            const SizedBox(height: 12),
+            action,
+          ],
+        ],
+      ),
+    );
+  }
+
+  /// Seção do AUTOR: reivindicações recebidas, com a resposta de
+  /// cada pessoa, uma sugestão de semelhança com o detalhe secreto
+  /// e os botões de aprovar/recusar. Quem decide é sempre o autor.
+  Widget _authorClaims(BuildContext context, ItemModel item) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SizedBox(height: 20),
+        Row(
+          children: [
+            const Text('🤝', style: TextStyle(fontSize: 17)),
+            const SizedBox(width: 6),
+            Text(
+              'Reivindicações',
+              style: textTheme.titleMedium
+                  ?.copyWith(fontWeight: FontWeight.w800),
+            ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        Text(
+          'Quem acha que o item é dele (ou que achou o seu item) '
+          'envia um detalhe para você conferir. Aprove só se o '
+          'detalhe conferir de verdade.',
+          style: textTheme.bodySmall?.copyWith(
+            color: scheme.onSurfaceVariant,
+          ),
+        ),
+        const SizedBox(height: 10),
+        FutureBuilder<ItemPrivateData?>(
+          future: _ensurePrivateFuture(item),
+          builder: (context, privateSnapshot) {
+            final hint = privateSnapshot.data?.proofHint;
+            return StreamBuilder<List<ItemClaim>>(
+              stream: _ensureAuthorClaimsStream(item.id),
+              builder: (context, snapshot) {
+                if (snapshot.hasError) {
+                  return Text(
+                    'Não foi possível carregar as reivindicações.',
+                    style: textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  );
+                }
+                if (snapshot.connectionState == ConnectionState.waiting &&
+                    !snapshot.hasData) {
+                  return const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 8),
+                    child: Center(child: CircularProgressIndicator()),
+                  );
+                }
+                final claims = snapshot.data ?? const <ItemClaim>[];
+                if (claims.isEmpty) {
+                  return Text(
+                    'Nenhuma reivindicação ainda. Quando alguém '
+                    'reivindicar, a resposta aparece aqui.',
+                    style: textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  );
+                }
+                return Column(
+                  children: [
+                    for (final claim in claims) ...[
+                      _authorClaimCard(context, item, claim, hint),
+                      const SizedBox(height: 10),
+                    ],
+                  ],
+                );
+              },
+            );
+          },
+        ),
+      ],
+    );
+  }
+
+  Widget _authorClaimCard(
+    BuildContext context,
+    ItemModel item,
+    ItemClaim claim,
+    String? hint,
+  ) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final deciding = _decidingClaimId == claim.claimerId;
+    final hasHint = hint != null && hint.trim().isNotEmpty;
+    final matches = hasHint && ClaimService.strongMatch(claim.answer, hint);
+
+    Widget statusChip() {
+      final (label, bg, fg) = switch (claim.status) {
+        ItemClaim.statusAprovada => (
+            'Aprovada',
+            Colors.green.shade100,
+            const Color(0xFF14532D),
+          ),
+        ItemClaim.statusRecusada => (
+            'Recusada',
+            Colors.red.shade100,
+            const Color(0xFF7F1D1D),
+          ),
+        _ => (
+            'Aguardando sua decisão',
+            Colors.amber.shade100,
+            const Color(0xFF92400E),
+          ),
+      };
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(999),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            color: fg,
+            fontSize: 11.5,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+      );
+    }
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                initialsAvatar(claim.claimerName),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        claim.claimerName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: textTheme.titleSmall
+                            ?.copyWith(fontWeight: FontWeight.w700),
+                      ),
+                      Text(
+                        'Tentativa ${claim.attempts} de 3',
+                        style: textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                statusChip(),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: scheme.surfaceContainerHighest,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Text(
+                '"${claim.answer}"',
+                style: textTheme.bodyMedium,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Icon(
+                  !hasHint
+                      ? Icons.help_outline
+                      : (matches
+                          ? Icons.check_circle_outline
+                          : Icons.info_outline),
+                  size: 16,
+                  color: !hasHint
+                      ? scheme.onSurfaceVariant
+                      : (matches
+                          ? AppColors.found
+                          : scheme.onSurfaceVariant),
+                ),
+                const SizedBox(width: 5),
+                Expanded(
+                  child: Text(
+                    !hasHint
+                        ? 'Você não cadastrou um detalhe secreto '
+                            'neste item — confira a resposta com '
+                            'atenção.'
+                        : (matches
+                            ? 'Parece combinar com o seu detalhe '
+                                'secreto.'
+                            : 'Não parece combinar com o seu detalhe '
+                                'secreto.'),
+                    style: textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            if (claim.isPending) ...[
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size.fromHeight(48),
+                        foregroundColor: scheme.error,
+                        side: BorderSide(color: scheme.error, width: 1.4),
+                      ),
+                      onPressed: deciding
+                          ? null
+                          : () => _decideClaim(item, claim, false),
+                      icon: const Icon(Icons.close),
+                      label: const Text('Recusar'),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        minimumSize: const Size.fromHeight(48),
+                        backgroundColor: AppColors.found,
+                        foregroundColor: Colors.white,
+                      ),
+                      onPressed: deciding
+                          ? null
+                          : () => _decideClaim(item, claim, true),
+                      icon: deciding
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : const Icon(Icons.check),
+                      label: const Text('Aprovar'),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+            if (claim.isApproved) ...[
+              const SizedBox(height: 12),
+              ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  minimumSize: const Size.fromHeight(48),
+                  backgroundColor: AppColors.emerald,
+                  foregroundColor: Colors.white,
+                ),
+                onPressed: _openingChat
+                    ? null
+                    : () => _openChatWith(
+                        item, claim.claimerId, claim.claimerName),
+                icon: const Icon(Icons.forum_outlined),
+                label: const Text('Conversar no app'),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
   }
 
   /// Conversas que outras pessoas abriram sobre este item
@@ -3081,10 +3918,12 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
     return _ItemConversations(itemId: item.id);
   }
 
-  Widget _contactCard(ItemModel item) {
-    final phone = item.contactPhone;
-    final formattedPhone = formatPhoneBr(phone);
-    final hasWhatsAppNumber = onlyDigits(phone).length >= 10;
+  /// Cartão de contato liberado após a aprovação da reivindicação.
+  /// [phone] vem do documento privado `private/contact`, que as
+  /// regras só liberam para quem teve a reivindicação aprovada.
+  Widget _contactCard(ItemModel item, String? phone) {
+    final formattedPhone = formatPhoneBr(phone ?? '');
+    final hasWhatsAppNumber = onlyDigits(phone ?? '').length >= 10;
     // Cores escuras explícitas: o fundo do cartão é verde-claro nos dois
     // temas, então os textos precisam ser escuros para ficarem legíveis
     // também no tema escuro.
@@ -3103,7 +3942,7 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const Text(
-            'Contato liberado',
+            '🎉 Reivindicação aprovada — contato liberado',
             style: TextStyle(
               fontWeight: FontWeight.bold,
               fontSize: 16,
@@ -3122,7 +3961,11 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
             children: [
               Expanded(
                 child: Text(
-                  phone.isEmpty ? 'Contato não informado' : formattedPhone,
+                  phone == null
+                      ? 'Carregando contato...'
+                      : (phone.isEmpty
+                          ? 'Contato não informado'
+                          : formattedPhone),
                   style: const TextStyle(
                     fontSize: 18,
                     fontWeight: FontWeight.bold,
@@ -3130,7 +3973,7 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
                   ),
                 ),
               ),
-              if (phone.isNotEmpty)
+              if (phone != null && phone.isNotEmpty)
                 IconButton(
                   icon: const Icon(Icons.copy, color: titleColor),
                   tooltip: 'Copiar número',
@@ -3154,7 +3997,9 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
               backgroundColor: AppColors.emerald,
               foregroundColor: Colors.white,
             ),
-            onPressed: _openingChat ? null : () => _openChat(item),
+            onPressed: _openingChat
+                ? null
+                : () => _openChatWith(item, item.authorId, item.authorName),
             icon: _openingChat
                 ? const SizedBox(
                     width: 18,
@@ -3178,7 +4023,7 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
                   width: 1.4,
                 ),
               ),
-              onPressed: () => _openWhatsApp(item),
+              onPressed: () => _openWhatsApp(item, phone!),
               icon: const Icon(Icons.chat_outlined),
               label: const Text('Chamar no WhatsApp'),
             ),
@@ -4135,6 +4980,7 @@ class _ChatScreenState extends State<ChatScreen> {
   final TextEditingController _controller = TextEditingController();
   final ScrollController _scrollController = ScrollController();
   bool _sending = false;
+  bool _sendingLocation = false;
   int _lastMessageCount = -1;
 
   /// Streams criados uma única vez (não a cada reconstrução), com
@@ -4175,6 +5021,36 @@ class _ChatScreenState extends State<ChatScreen> {
         );
       }
     });
+  }
+
+  /// Envia o local exato do item na conversa. Só o autor do item
+  /// consegue: as coordenadas exatas ficam no documento privado,
+  /// que só ele lê. O mapa público mostra apenas a região.
+  Future<void> _sendExactLocation(ChatSummary chat) async {
+    if (_sendingLocation) return;
+    setState(() => _sendingLocation = true);
+    try {
+      final priv =
+          await context.read<ItemService>().fetchPrivateData(chat.itemId);
+      final lat = priv?.exactLatitude;
+      final lng = priv?.exactLongitude;
+      if (lat == null || lng == null) {
+        if (mounted) {
+          showMessage(
+            context,
+            'Este item não tem um local exato salvo. Combine o '
+            'ponto de entrega pela conversa.',
+          );
+        }
+        return;
+      }
+      await _chatService.sendExactLocation(widget.chatId, lat, lng);
+      _scrollToBottom();
+    } on ChatException catch (e) {
+      if (mounted) showMessage(context, e.message);
+    } finally {
+      if (mounted) setState(() => _sendingLocation = false);
+    }
   }
 
   Future<void> _send() async {
@@ -4234,6 +5110,7 @@ class _ChatScreenState extends State<ChatScreen> {
     }
 
     final myUid = auth.uid ?? '';
+    final itemService = context.watch<ItemService>();
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
 
@@ -4321,6 +5198,42 @@ class _ChatScreenState extends State<ChatScreen> {
                 ),
               ],
             ),
+          ),
+          // Para o autor do item: atalho para enviar o local exato
+          // (o mapa público mostra só a região aproximada).
+          StreamBuilder<ChatSummary?>(
+            stream: _chatStream,
+            builder: (context, snapshot) {
+              final chat = snapshot.data;
+              if (chat == null || chat.itemId.isEmpty) {
+                return const SizedBox.shrink();
+              }
+              final item = itemService.itemById(chat.itemId);
+              if (item == null || item.authorId != myUid) {
+                return const SizedBox.shrink();
+              }
+              return Container(
+                width: double.infinity,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                child: OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size.fromHeight(44),
+                  ),
+                  onPressed: _sendingLocation
+                      ? null
+                      : () => _sendExactLocation(chat),
+                  icon: _sendingLocation
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.place_outlined),
+                  label: const Text('Enviar local exato'),
+                ),
+              );
+            },
           ),
           Expanded(
             child: StreamBuilder<List<ChatMessage>>(
