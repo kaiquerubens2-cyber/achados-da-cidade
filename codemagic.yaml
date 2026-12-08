@@ -7,6 +7,11 @@ workflows:
       flutter: stable
       java: 17
     scripts:
+      - name: Use Java 17
+        script: |
+          export JAVA_HOME=$(/usr/libexec/java_home -v 17)
+          flutter config --jdk-dir=$JAVA_HOME
+          java -version
       - name: Clean project
         script: flutter clean
       - name: Get dependencies
