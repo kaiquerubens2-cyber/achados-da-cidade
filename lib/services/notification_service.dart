@@ -30,9 +30,11 @@ import 'match_service.dart';
 ///   conversa já avisada, para não repetir o aviso de mensagem nova.
 /// - 'notif_permission_granted' (bool): último estado da permissão
 ///   confirmado em primeiro plano. Serve de reserva para a
-///   verificação em segundo plano em aparelhos (ex.: MIUI) em que
-///   areNotificationsEnabled() devolve falso mesmo com a permissão
-///   liberada.
+///   verificação em segundo plano, onde o canal nativo pode não
+///   estar disponível; a fonte principal é a permissão de runtime
+///   POST_NOTIFICATIONS, lida via MethodChannel na MainActivity
+///   (areNotificationsEnabled() devolve falso em alguns aparelhos,
+///   ex.: MIUI/HyperOS, mesmo com a permissão concedida).
 class NotificationService {
   NotificationService._();
 
@@ -180,13 +182,46 @@ class NotificationService {
     );
   }
 
-  /// As notificações estão liberadas no Android, segundo o sistema?
-  /// (Em plataformas sem essa permissão, devolve true.)
+  /// Estado das notificações lido direto do Android, via canal
+  /// nativo na MainActivity:
+  /// - permissionGranted: permissão de runtime POST_NOTIFICATIONS
+  ///   concedida (a fonte autoritativa no Android 13+);
+  /// - notificationsEnabled: areNotificationsEnabled() do sistema
+  ///   (informativo — tem falsos negativos na MIUI/HyperOS);
+  /// - channelImportance: importância do canal "novos_itens"
+  ///   (0 = categoria desativada; -1 = canal ainda não criado).
   ///
-  /// Atenção: em alguns aparelhos (ex.: Xiaomi/MIUI), esta consulta
-  /// pode devolver falso mesmo com as notificações liberadas nas
-  /// configurações. Por isso ela não é a única palavra: veja
-  /// [ensurePermission] e [permissionGranted].
+  /// Devolve null se o canal nativo não responder (ex.: isolate de
+  /// fundo do WorkManager, iOS) — nesse caso vale a reserva de
+  /// [permissionGranted].
+  static Future<
+      ({
+        bool permissionGranted,
+        bool notificationsEnabled,
+        int channelImportance,
+      })?> _nativeNotificationStatus() async {
+    try {
+      final raw = await _settingsChannel
+          .invokeMethod<Map<Object?, Object?>>('notificationStatus');
+      if (raw == null) return null;
+      return (
+        permissionGranted: raw['permissionGranted'] == true,
+        notificationsEnabled: raw['notificationsEnabled'] == true,
+        channelImportance: (raw['channelImportance'] as num?)?.toInt() ?? -1,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// As notificações estão liberadas, segundo
+  /// areNotificationsEnabled()? (Em plataformas sem essa consulta,
+  /// devolve true.)
+  ///
+  /// Atenção: em alguns aparelhos (ex.: Xiaomi/MIUI/HyperOS), esta
+  /// consulta devolve falso mesmo com a permissão concedida nas
+  /// configurações. Por isso ela é só reserva: a palavra final é
+  /// da permissão de runtime, via [_nativeNotificationStatus].
   static Future<bool> _notificationsEnabled() async {
     final androidPlugin = _plugin.resolvePlatformSpecificImplementation<
         AndroidFlutterLocalNotificationsPlugin>();
@@ -208,12 +243,22 @@ class NotificationService {
 
   /// Estado atual da permissão, sem pedir nada ao usuário.
   ///
-  /// Devolve true se o Android diz que está liberada ou se a última
-  /// conferência em primeiro plano confirmou a liberação (reserva
-  /// para aparelhos em que areNotificationsEnabled() falha).
+  /// A fonte autoritativa é a permissão de runtime
+  /// POST_NOTIFICATIONS, lida pelo canal nativo: se ela está
+  /// concedida, a permissão está liberada — mesmo que
+  /// areNotificationsEnabled() diga o contrário (falso negativo
+  /// conhecido na MIUI/HyperOS). Só quando o canal nativo não
+  /// responde (isolate de fundo, iOS) vale a reserva:
+  /// areNotificationsEnabled() ou o último estado confirmado em
+  /// primeiro plano.
   static Future<bool> permissionGranted() async {
     try {
       await _ensurePluginInitialized();
+      final native = await _nativeNotificationStatus();
+      if (native != null) {
+        await _cachePermissionState(native.permissionGranted);
+        return native.permissionGranted;
+      }
       if (await _notificationsEnabled()) {
         await _cachePermissionState(true);
         return true;
@@ -226,32 +271,43 @@ class NotificationService {
     }
   }
 
+  /// A categoria "Novos itens" foi desativada pelo usuário nas
+  /// configurações (importância do canal em NONE)?
+  ///
+  /// Nesse caso a permissão pode estar concedida, mas o Android
+  /// descarta os avisos em silêncio — a interface orienta o
+  /// usuário a reativar a categoria. Devolve false quando o
+  /// estado do canal não pode ser lido.
+  static Future<bool> channelBlocked() async {
+    final native = await _nativeNotificationStatus();
+    return native != null && native.channelImportance == 0;
+  }
+
   /// Garante a permissão de notificações (Android 13+) e devolve
   /// se ela está liberada.
   ///
-  /// Pede a permissão diretamente ao sistema — sem bloquear antes
-  /// em areNotificationsEnabled(), que em alguns aparelhos (MIUI)
-  /// devolve falso mesmo com a permissão liberada. Se o pedido
-  /// devolver false/null, a palavra final é a consulta ao sistema:
-  /// liberada em qualquer uma das duas, está liberada.
+  /// Se a permissão de runtime já estiver concedida, devolve true
+  /// sem pedir de novo. Caso contrário, pede ao sistema e confirma
+  /// o resultado relendo a permissão de runtime — nunca decide
+  /// apenas por areNotificationsEnabled(), que em alguns aparelhos
+  /// (MIUI/HyperOS) devolve falso mesmo com a permissão liberada.
   ///
   /// Dentro da mesma abertura do app, o pedido é feito uma vez só
   /// (com [force], pede mesmo assim: usado ao ligar o interruptor
-  /// nas configurações e no botão de teste).
+  /// nas configurações).
   static Future<bool> ensurePermission({bool force = false}) async {
     try {
       await _ensurePluginInitialized();
       final androidPlugin = _plugin.resolvePlatformSpecificImplementation<
           AndroidFlutterLocalNotificationsPlugin>();
       if (androidPlugin == null) return true;
+      if (await permissionGranted()) return true;
       if (!force && _permissionRequestedThisSession) {
-        return permissionGranted();
+        return false;
       }
       _permissionRequestedThisSession = true;
-      final granted = await androidPlugin.requestNotificationsPermission();
-      final enabled = granted == true || await _notificationsEnabled();
-      await _cachePermissionState(enabled);
-      return enabled;
+      await androidPlugin.requestNotificationsPermission();
+      return permissionGranted();
     } catch (e) {
       debugPrint('Erro ao garantir permissão de notificações: $e');
       return permissionGranted();
@@ -275,33 +331,16 @@ class NotificationService {
     }
   }
 
-  /// Dispara uma notificação de teste na hora (botão nas
-  /// configurações). Garante a permissão antes (pedindo de novo,
-  /// se preciso). Devolve false se a permissão continuar negada.
-  static Future<bool> showTestNotification() async {
+  /// Abre as configurações da categoria "Novos itens" (canal de
+  /// notificação), para o usuário reativá-la quando ela foi
+  /// desativada. Se a tela do canal não abrir, cai para a tela
+  /// geral de notificações do app.
+  static Future<void> openChannelSettings() async {
     try {
-      if (!await ensurePermission(force: true)) return false;
-      const details = NotificationDetails(
-        android: AndroidNotificationDetails(
-          _channelId,
-          _channelName,
-          channelDescription: _channelDescription,
-          importance: Importance.high,
-          priority: Priority.high,
-          icon: '@mipmap/launcher_icon',
-        ),
-      );
-      await _plugin.show(
-        424242,
-        '🔔 Teste — Achados da Cidade',
-        'As notificações estão funcionando!',
-        details,
-        payload: '',
-      );
-      return true;
+      await _settingsChannel.invokeMethod<void>('openChannelSettings');
     } catch (e) {
-      debugPrint('Erro ao mostrar notificação de teste: $e');
-      return false;
+      debugPrint('Erro ao abrir configurações da categoria: $e');
+      await openAppNotificationSettings();
     }
   }
 
@@ -383,9 +422,9 @@ class NotificationService {
       // Sem a permissão do Android, nenhuma notificação aparece —
       // e os marcadores não avançam, para nada se perder: quando a
       // permissão for concedida, a próxima verificação avisa.
-      // permissionGranted() também aceita o estado confirmado em
-      // primeiro plano, porque areNotificationsEnabled() tem
-      // falsos negativos em alguns aparelhos (MIUI).
+      // A barreira é só a permissão de runtime (permissionGranted):
+      // areNotificationsEnabled() não bloqueia mais nada, porque
+      // tem falsos negativos em alguns aparelhos (MIUI/HyperOS).
       if (!await permissionGranted()) return;
 
       if (Firebase.apps.isEmpty) {
