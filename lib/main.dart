@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -5,6 +7,7 @@ import 'package:provider/provider.dart';
 import 'package:achados_da_cidade/nav.dart';
 import 'package:achados_da_cidade/services/auth_service.dart';
 import 'package:achados_da_cidade/services/item_service.dart';
+import 'package:achados_da_cidade/services/notification_service.dart';
 import 'package:achados_da_cidade/theme.dart';
 
 void main() async {
@@ -12,6 +15,11 @@ void main() async {
 
   // Inicializa o Firebase antes de carregar os serviços.
   await Firebase.initializeApp();
+
+  // Notificações de itens novos: inicializa e agenda a verificação
+  // periódica sem bloquear a abertura do app.
+  unawaited(NotificationService.initNotifications());
+  unawaited(NotificationService.schedulePeriodicCheck());
 
   final authService = AuthService()..init();
 
