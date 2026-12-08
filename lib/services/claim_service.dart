@@ -122,14 +122,19 @@ class ClaimService {
   /// listar claims de vários itens de uma vez).
   Future<void> _rememberClaimedItem(String itemId) async {
     try {
+      final uid = _auth.currentUser?.uid;
+      if (uid == null) return;
       final prefs = await SharedPreferences.getInstance();
-      final items = prefs.getStringList('my_claim_items') ?? <String>[];
+      // Chaves por conta: num aparelho com mais de uma conta, os
+      // marcadores de uma não podem interferir nos da outra.
+      final items =
+          prefs.getStringList('my_claim_items_$uid') ?? <String>[];
       if (!items.contains(itemId)) {
         items.add(itemId);
-        await prefs.setStringList('my_claim_items', items);
+        await prefs.setStringList('my_claim_items_$uid', items);
       }
       await prefs.setString(
-        'myclaim_status_$itemId',
+        'myclaim_status_${uid}_$itemId',
         ItemClaim.statusPendente,
       );
     } catch (e) {

@@ -807,7 +807,8 @@ class NotificationService {
               updatedRaw is Timestamp ? updatedRaw.toDate() : null;
           if (updatedAt == null) continue;
 
-          final key = 'claim_notified_${itemDoc.id}_${claimDoc.id}';
+          final key =
+              'claim_notified_${myUid}_${itemDoc.id}_${claimDoc.id}';
           final millis = updatedAt.millisecondsSinceEpoch;
           final seen = prefs.getInt(key);
           if (seen == null) {
@@ -838,7 +839,8 @@ class NotificationService {
 
       // --- Mudanças de status nas reivindicações que EU fiz ---
       final myClaimItems =
-          prefs.getStringList('my_claim_items') ?? const <String>[];
+          prefs.getStringList('my_claim_items_$myUid') ??
+              const <String>[];
       for (final itemId in myClaimItems.take(20)) {
         final claimSnap = await firestore
             .collection('items')
@@ -850,7 +852,7 @@ class NotificationService {
         if (data == null) continue;
         final status =
             (data['status'] as String?) ?? ItemClaim.statusPendente;
-        final key = 'myclaim_status_$itemId';
+        final key = 'myclaim_status_${myUid}_$itemId';
         final previous = prefs.getString(key);
         await prefs.setString(key, status);
         if (previous == status) continue;
