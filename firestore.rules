@@ -168,7 +168,9 @@ service cloud.firestore {
           && request.resource.data.answer.size() <= 200
           && request.resource.data.updatedAt == request.time;
 
-        allow delete: if false;
+        // O autor pode excluir as reivindicações do próprio item
+        // (usado na exclusão completa do anúncio, sem órfãos).
+        allow delete: if isAuthorOf(itemId);
       }
     }
 
