@@ -7,7 +7,7 @@
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
 
     <application
-        android:label="achados_da_cidade"
+        android:label="Achados da Cidade"
         android:name="${applicationName}"
         android:icon="@mipmap/launcher_icon">
         
