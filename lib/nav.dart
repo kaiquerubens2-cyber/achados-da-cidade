@@ -17,6 +17,7 @@ import 'package:uuid/uuid.dart';
 import 'package:achados_da_cidade/models/item_model.dart';
 import 'package:achados_da_cidade/services/auth_service.dart';
 import 'package:achados_da_cidade/services/item_service.dart';
+import 'package:achados_da_cidade/services/notification_service.dart';
 import 'package:achados_da_cidade/theme.dart';
 
 /// Centro padrão do mapa: Atalaia-AL.
@@ -24,7 +25,7 @@ const LatLng kAtalaia = LatLng(-9.5036, -36.0125);
 
 class AppRouter {
   static GoRouter createRouter(AuthService authService) {
-    return GoRouter(
+    final router = GoRouter(
       initialLocation: '/',
       routes: [
         GoRoute(
@@ -60,6 +61,9 @@ class AppRouter {
         ),
       ],
     );
+    // Permite abrir o item ao tocar numa notificação.
+    NotificationService.attachRouter(router);
+    return router;
   }
 }
 
@@ -289,8 +293,11 @@ TileLayer esriTileLayer() {
 }
 
 /// Atribuição obrigatória dos tiles (Esri + OpenStreetMap).
+/// Fica no canto inferior esquerdo para não ficar atrás do botão
+/// flutuante "Novo registro" (canto inferior direito).
 Widget mapAttribution() {
   return const RichAttributionWidget(
+    alignment: Alignment.bottomLeft,
     attributions: [
       TextSourceAttribution(
         'Esri, HERE, Garmin, © OpenStreetMap contributors',
@@ -1124,6 +1131,11 @@ class _HomeScreenState extends State<HomeScreen> {
   void initState() {
     super.initState();
     _resolveLocation();
+    // Pede a permissão de notificações uma única vez, já com a
+    // tela inicial visível.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      NotificationService.requestPermissionIfNeeded();
+    });
   }
 
   Future<void> _resolveLocation() async {
@@ -1506,10 +1518,11 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
         ),
-        // Marca d'água discreta de autoria (não intercepta toques).
+        // Marca d'água discreta de autoria (não intercepta toques),
+        // empilhada logo acima da atribuição do mapa.
         Positioned(
           left: 12,
-          bottom: 34,
+          bottom: 38,
           child: IgnorePointer(
             child: Container(
               padding:
@@ -2603,8 +2616,15 @@ class MyItemsScreen extends StatelessWidget {
           onPressed: () => context.go('/home'),
         ),
       ),
-      body: !auth.isAuthenticated
-          ? Center(
+      body: Column(
+        children: [
+          const Padding(
+            padding: EdgeInsets.fromLTRB(16, 16, 16, 4),
+            child: NotificationSettingsCard(),
+          ),
+          Expanded(
+            child: !auth.isAuthenticated
+                ? Center(
               child: Padding(
                 padding: const EdgeInsets.all(24),
                 child: Column(
@@ -2701,12 +2721,121 @@ class MyItemsScreen extends StatelessWidget {
                 );
               },
             ),
+          ),
+        ],
+      ),
       floatingActionButton: auth.isAuthenticated
           ? GradientFab(
               onPressed: () => context.push('/add'),
               label: 'Novo registro',
             )
           : null,
+    );
+  }
+}
+
+/// Cartão de configurações das notificações de itens novos.
+///
+/// Fica no topo da tela "Meus registros" (área da conta): um
+/// interruptor para ligar/desligar os avisos e a escolha de quais
+/// tipos de item geram notificação.
+class NotificationSettingsCard extends StatefulWidget {
+  const NotificationSettingsCard({super.key});
+
+  @override
+  State<NotificationSettingsCard> createState() =>
+      _NotificationSettingsCardState();
+}
+
+class _NotificationSettingsCardState extends State<NotificationSettingsCard> {
+  bool _enabled = true;
+  String _types = NotificationService.typesTodos;
+  bool _loaded = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final settings = await NotificationService.loadSettings();
+    if (!mounted) return;
+    setState(() {
+      _enabled = settings.enabled;
+      _types = settings.types;
+      _loaded = true;
+    });
+  }
+
+  Future<void> _onToggle(bool value) async {
+    setState(() => _enabled = value);
+    await NotificationService.setEnabled(value);
+    if (value) {
+      await NotificationService.requestPermissionIfNeeded(force: true);
+    }
+  }
+
+  Future<void> _onTypesChanged(Set<String> selection) async {
+    final value = selection.first;
+    setState(() => _types = value);
+    await NotificationService.setTypes(value);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              secondary: Icon(
+                Icons.notifications_outlined,
+                color: scheme.primary,
+              ),
+              title: const Text(
+                'Receber notificações de itens novos',
+                style: TextStyle(fontWeight: FontWeight.w700),
+              ),
+              subtitle: const Text(
+                'Avisa quando algo novo é publicado no mapa',
+              ),
+              value: _enabled,
+              onChanged: _loaded ? _onToggle : null,
+            ),
+            if (_enabled) ...[
+              const SizedBox(height: 4),
+              const Text(
+                'Avisar sobre:',
+                style: TextStyle(fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 8),
+              SegmentedButton<String>(
+                segments: const [
+                  ButtonSegment(
+                    value: NotificationService.typesTodos,
+                    label: Text('Todos'),
+                  ),
+                  ButtonSegment(
+                    value: NotificationService.typesPerdidos,
+                    label: Text('Só perdidos'),
+                  ),
+                  ButtonSegment(
+                    value: NotificationService.typesEncontrados,
+                    label: Text('Só encontrados'),
+                  ),
+                ],
+                selected: {_types},
+                onSelectionChanged: _loaded ? _onTypesChanged : null,
+              ),
+            ],
+          ],
+        ),
+      ),
     );
   }
 }
