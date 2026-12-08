@@ -408,7 +408,6 @@ class GradientFab extends StatelessWidget {
       hoverElevation: 0,
       focusElevation: 0,
       splashColor: Colors.white.withValues(alpha: 0.25),
-      highlightColor: Colors.white.withValues(alpha: 0.12),
       clipBehavior: Clip.none,
       shape: RoundedRectangleBorder(borderRadius: radius),
       child: Container(
