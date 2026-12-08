@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/item_model.dart';
+import 'analytics_service.dart';
 
 /// Reivindicações de posse (claims) do Achados da Cidade.
 ///
@@ -105,6 +106,7 @@ class ClaimService {
         'updatedAt': FieldValue.serverTimestamp(),
       });
       await _rememberClaimedItem(itemId);
+      AnalyticsService.logClaimCreated();
     } on ClaimException {
       rethrow;
     } catch (e) {
@@ -174,6 +176,7 @@ class ClaimService {
         'updatedAt': FieldValue.serverTimestamp(),
       });
       await _rememberClaimedItem(itemId);
+      AnalyticsService.logClaimCreated();
     } catch (e) {
       debugPrint('Erro ao tentar de novo a reivindicação: $e');
       throw const ClaimException(
@@ -224,6 +227,7 @@ class ClaimService {
         'status': ItemClaim.statusAprovada,
         'updatedAt': FieldValue.serverTimestamp(),
       });
+      AnalyticsService.logClaimDecided(approved: true);
     } catch (e) {
       debugPrint('Erro ao aprovar reivindicação: $e');
       throw const ClaimException(
@@ -240,6 +244,7 @@ class ClaimService {
         'status': ItemClaim.statusRecusada,
         'updatedAt': FieldValue.serverTimestamp(),
       });
+      AnalyticsService.logClaimDecided(approved: false);
     } catch (e) {
       debugPrint('Erro ao recusar reivindicação: $e');
       throw const ClaimException(

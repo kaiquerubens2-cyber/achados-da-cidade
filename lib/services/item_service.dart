@@ -6,6 +6,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 
 import '../models/item_model.dart';
+import 'analytics_service.dart';
 
 /// Serviço dos registros (itens perdidos e encontrados).
 ///
@@ -125,6 +126,10 @@ class ItemService extends ChangeNotifier {
       batch.set(_privateRef(item.id, 'proof'), priv.toProofMap());
       batch.set(_privateRef(item.id, 'contact'), priv.toContactMap());
       await batch.commit();
+      AnalyticsService.logItemPublished(
+        type: item.type,
+        category: item.category,
+      );
       // A lista é atualizada automaticamente pelo listener em tempo real.
     } catch (e) {
       debugPrint('Erro ao criar item no Firestore: $e');
@@ -175,6 +180,7 @@ class ItemService extends ChangeNotifier {
   Future<void> updateStatus(String id, String status) async {
     try {
       await _itemRef(id).update({'status': status});
+      if (status == 'devolvido') AnalyticsService.logItemReturned();
     } catch (e) {
       debugPrint('Erro ao atualizar status do item: $e');
       throw const ItemException(

@@ -3,6 +3,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 
 import '../models/item_model.dart';
+import 'analytics_service.dart';
 
 /// Chat interno do Achados da Cidade.
 ///
@@ -104,6 +105,7 @@ class ChatService {
         'createdAt': FieldValue.serverTimestamp(),
         'lastRead': <String, dynamic>{},
       });
+      AnalyticsService.logChatOpened();
       return chatId;
     } on ChatException {
       rethrow;
