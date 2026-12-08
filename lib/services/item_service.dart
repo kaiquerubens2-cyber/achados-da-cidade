@@ -1,8 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter/foundation.dart';
 
 import '../models/item_model.dart';
@@ -11,12 +11,17 @@ import '../models/item_model.dart';
 ///
 /// Usa o Firestore em tempo real: qualquer registro novo, editado ou
 /// excluído aparece no mapa de todo mundo sem precisar recarregar.
-/// As fotos ficam no Firebase Storage e o Firestore guarda só a URL.
+/// As fotos são guardadas em base64 no próprio documento do item
+/// (comprimidas na captura), sem depender do Firebase Storage.
 class ItemService extends ChangeNotifier {
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;
-  final FirebaseStorage _storage = FirebaseStorage.instance;
 
   static const String _collectionName = 'items';
+
+  /// Limite de tamanho da foto (em bytes) para caber no documento.
+  /// O Firestore aceita até 1 MB por documento; 700 KB de foto viram
+  /// cerca de 933 KB em base64, deixando espaço para os outros campos.
+  static const int maxPhotoBytes = 700 * 1024;
 
   List<ItemModel> _items = [];
   bool _isLoading = true;
@@ -60,11 +65,26 @@ class ItemService extends ChangeNotifier {
     return _items.where((item) => item.authorId == authorId).toList();
   }
 
-  /// Envia a foto para o Firebase Storage e devolve a URL pública.
-  Future<String> uploadPhoto(String itemId, File file) async {
-    final ref = _storage.ref('items/$itemId.jpg');
-    final snapshot = await ref.putFile(file);
-    return snapshot.ref.getDownloadURL();
+  /// Lê a foto do aparelho e devolve o conteúdo em base64, pronto para
+  /// salvar no documento do item. Lança [ItemException] se a foto passar
+  /// do limite de tamanho ou se não puder ser lida.
+  Future<String> encodePhoto(File file) async {
+    final List<int> bytes;
+    try {
+      bytes = await file.readAsBytes();
+    } catch (e) {
+      debugPrint('Erro ao ler a foto do item: $e');
+      throw const ItemException(
+        'Não foi possível ler a foto escolhida. Tente outra foto.',
+      );
+    }
+    if (bytes.length > maxPhotoBytes) {
+      throw const ItemException(
+        'A foto ficou grande demais para salvar. '
+        'Tire outra foto ou escolha uma imagem menor.',
+      );
+    }
+    return base64Encode(bytes);
   }
 
   /// Salva um novo registro preservando TODOS os campos do modelo.
@@ -98,7 +118,7 @@ class ItemService extends ChangeNotifier {
     }
   }
 
-  /// Exclui o registro e, se houver, a foto dele no Storage.
+  /// Exclui o registro. A foto vai junto, pois fica no próprio documento.
   Future<void> deleteItem(ItemModel item) async {
     try {
       await _firestore.collection(_collectionName).doc(item.id).delete();
@@ -107,15 +127,6 @@ class ItemService extends ChangeNotifier {
       throw const ItemException(
         'Não foi possível excluir o registro. Tente de novo.',
       );
-    }
-
-    if (item.imageUrl != null) {
-      try {
-        await _storage.ref('items/${item.id}.jpg').delete();
-      } catch (e) {
-        // Se a foto já não existir, o registro continua excluído.
-        debugPrint('Aviso: foto do item não foi removida do Storage: $e');
-      }
     }
   }
 
