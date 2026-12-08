@@ -308,7 +308,7 @@ Widget categoryPill(BuildContext context, String category) {
 /// compacta ("💰 R$ 50"); nos detalhes, a completa
 /// ("💰 Gratificação: R$ 50").
 Widget rewardPill(ItemModel item, {bool compact = false}) {
-  final reward = item.reward.trim();
+  final reward = formatReward(item.reward);
   final pill = Container(
     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
     decoration: BoxDecoration(
@@ -335,6 +335,17 @@ Widget rewardPill(ItemModel item, {bool compact = false}) {
   );
 }
 
+/// Formata a gratificação para exibição: valores numéricos viram
+/// "R$ 50,00"; textos livres ("um lanche", por exemplo) passam
+/// como foram escritos.
+String formatReward(String raw) {
+  final text = raw.trim();
+  final value = double.tryParse(text.replaceAll(',', '.'));
+  if (value == null) return text;
+  final fixed = value.toStringAsFixed(2).replaceAll('.', ',');
+  return 'R\$ $fixed';
+}
+
 /// Compartilha um registro (WhatsApp, redes sociais etc.) com um
 /// texto pronto que divulga o app.
 Future<void> shareItem(ItemModel item) async {
@@ -342,11 +353,13 @@ Future<void> shareItem(ItemModel item) async {
   final placePart = neighborhood.isEmpty ? '' : ' — $neighborhood';
   final base = item.isFound
       ? '🔎 Achado em Atalaia: ${item.title} (${item.category})$placePart. '
-          'É seu? Veja no app Achados da Cidade e recupere com segurança.'
+          'É seu? Reivindique no app Achados da Cidade com um detalhe '
+          'que só você sabe e recupere com segurança.'
       : '⚠️ Perdido em Atalaia: ${item.title} (${item.category})$placePart. '
-          'Viu por aí? Veja no app Achados da Cidade e ajude a devolver.';
+          'Viu por aí? Avise pelo app Achados da Cidade e ajude a '
+          'devolver com segurança.';
   final withReward = item.hasReward
-      ? '$base 💰 Gratificação: ${item.reward.trim()}.'
+      ? '$base 💰 Gratificação: ${formatReward(item.reward)}.'
       : base;
   final itemId = item.id.trim();
   final link = itemId.isEmpty
@@ -1167,7 +1180,7 @@ class AboutScreen extends StatelessWidget {
             ),
             const SizedBox(height: 6),
             Text(
-              'Versão 3.0',
+              'Versão 3.0.1',
               style: textTheme.bodySmall?.copyWith(
                 color: scheme.onSurfaceVariant,
               ),
