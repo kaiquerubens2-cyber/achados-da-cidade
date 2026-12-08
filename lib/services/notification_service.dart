@@ -115,7 +115,7 @@ class NotificationService {
         AndroidInitializationSettings('@mipmap/launcher_icon');
     const settings = InitializationSettings(android: androidSettings);
     await _plugin.initialize(
-      settings: settings,
+      settings,
       onDidReceiveNotificationResponse: _onNotificationResponse,
     );
     final androidPlugin = _plugin.resolvePlatformSpecificImplementation<
@@ -170,7 +170,7 @@ class NotificationService {
         _taskName,
         frequency: const Duration(minutes: 15),
         constraints: Constraints(networkType: NetworkType.connected),
-        existingWorkPolicy: ExistingPeriodicWorkPolicy.keep,
+        existingWorkPolicy: ExistingWorkPolicy.keep,
       );
     } catch (e) {
       debugPrint('Erro ao agendar verificação de itens novos: $e');
@@ -297,23 +297,22 @@ class NotificationService {
             ? item.neighborhood!.trim()
             : item.category;
         await _plugin.show(
-          id: item.id.hashCode & 0x7fffffff,
-          title: item.isLost
+          item.id.hashCode & 0x7fffffff,
+          item.isLost
               ? '⚠️ Item perdido publicado'
               : '🔎 Novo item encontrado',
-          body: '${item.title} • $place',
-          notificationDetails: details,
+          '${item.title} • $place',
+          details,
           payload: item.id,
         );
       }
 
       if (toNotify.length > 3) {
         await _plugin.show(
-          id: 999999,
-          title: 'Achados da Cidade',
-          body:
-              'Você tem ${toNotify.length} itens novos no Achados da Cidade',
-          notificationDetails: details,
+          999999,
+          'Achados da Cidade',
+          'Você tem ${toNotify.length} itens novos no Achados da Cidade',
+          details,
           payload: '',
         );
       }
