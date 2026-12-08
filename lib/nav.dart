@@ -10,6 +10,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:provider/provider.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:uuid/uuid.dart';
@@ -279,6 +280,63 @@ Widget categoryPill(BuildContext context, String category) {
   );
 }
 
+/// Selo dourado de gratificação. No card da lista usa a versão
+/// compacta ("💰 R$ 50"); nos detalhes, a completa
+/// ("💰 Gratificação: R$ 50").
+Widget rewardPill(ItemModel item, {bool compact = false}) {
+  final reward = item.reward.trim();
+  final pill = Container(
+    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+    decoration: BoxDecoration(
+      color: AppColors.gold,
+      borderRadius: BorderRadius.circular(999),
+    ),
+    child: Text(
+      compact ? '💰 $reward' : '💰 Gratificação: $reward',
+      maxLines: compact ? 1 : null,
+      overflow: compact ? TextOverflow.ellipsis : null,
+      style: const TextStyle(
+        color: AppColors.navy,
+        fontSize: 12,
+        fontWeight: FontWeight.w700,
+      ),
+    ),
+  );
+  // Na versão compacta, limita a largura para uma gratificação longa
+  // não estourar o card (o texto corta com "...").
+  if (!compact) return pill;
+  return ConstrainedBox(
+    constraints: const BoxConstraints(maxWidth: 170),
+    child: pill,
+  );
+}
+
+/// Compartilha um registro (WhatsApp, redes sociais etc.) com um
+/// texto pronto que divulga o app.
+Future<void> shareItem(ItemModel item) async {
+  final neighborhood = item.neighborhood?.trim() ?? '';
+  final placePart = neighborhood.isEmpty ? '' : ' — $neighborhood';
+  final base = item.isFound
+      ? '🔎 Achado em Atalaia: ${item.title} (${item.category})$placePart. '
+          'É seu? Veja no app Achados da Cidade e recupere com segurança.'
+      : '⚠️ Perdido em Atalaia: ${item.title} (${item.category})$placePart. '
+          'Viu por aí? Veja no app Achados da Cidade e ajude a devolver.';
+  final text = item.hasReward
+      ? '$base 💰 Gratificação: ${item.reward.trim()}.'
+      : base;
+  try {
+    await SharePlus.instance.share(
+      ShareParams(
+        text: text,
+        subject: 'Achados da Cidade — ${item.title}',
+      ),
+    );
+  } catch (_) {
+    // Se o compartilhamento falhar, não há nada a fazer aqui:
+    // o usuário pode tentar de novo pelo botão.
+  }
+}
+
 /// Tiles do mapa: Esri World Street Map (grátis, sem chave de API,
 /// visual limpo estilo Google Maps). Atenção: a Esri usa a ordem
 /// {z}/{y}/{x} na URL.
@@ -297,7 +355,7 @@ TileLayer esriTileLayer() {
 /// flutuante "Novo registro" (canto inferior direito).
 Widget mapAttribution() {
   return const RichAttributionWidget(
-    alignment: Alignment.bottomLeft,
+    alignment: AttributionAlignment.bottomLeft,
     attributions: [
       TextSourceAttribution(
         'Esri, HERE, Garmin, © OpenStreetMap contributors',
@@ -538,26 +596,47 @@ Widget itemCard(
                     style: textTheme.bodySmall,
                   ),
                   const SizedBox(height: 8),
-                  Row(
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       statusPill(item),
-                      const SizedBox(width: 8),
-                      Icon(
-                        Icons.schedule,
-                        size: 13,
-                        color: scheme.onSurfaceVariant,
-                      ),
-                      const SizedBox(width: 3),
-                      Text(
-                        relativeDate(item.createdAt),
-                        style: textTheme.bodySmall,
+                      if (item.hasReward)
+                        rewardPill(item, compact: true),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.schedule,
+                            size: 13,
+                            color: scheme.onSurfaceVariant,
+                          ),
+                          const SizedBox(width: 3),
+                          Text(
+                            relativeDate(item.createdAt),
+                            style: textTheme.bodySmall,
+                          ),
+                        ],
                       ),
                     ],
                   ),
                 ],
               ),
             ),
-            if (trailing != null) trailing,
+            // Sem ação própria (ex.: menu de Meus registros), o card
+            // ganha um botão discreto de compartilhar.
+            trailing ??
+                IconButton(
+                  icon: const Icon(Icons.share_outlined, size: 20),
+                  color: scheme.onSurfaceVariant,
+                  tooltip: 'Compartilhar',
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.all(6),
+                  constraints:
+                      const BoxConstraints(minWidth: 36, minHeight: 36),
+                  onPressed: () => shareItem(item),
+                ),
           ],
         ),
       ),
@@ -1124,6 +1203,10 @@ class _HomeScreenState extends State<HomeScreen> {
   String _searchQuery = '';
   _Filter _filter = _Filter.todos;
 
+  /// Quando ligado, mostra só itens com gratificação
+  /// (combinado com o filtro de tipo acima).
+  bool _onlyReward = false;
+
   LatLng _center = kAtalaia;
   bool _locationReady = false;
 
@@ -1184,10 +1267,11 @@ class _HomeScreenState extends State<HomeScreen> {
           if (!item.isReturned) return false;
           break;
       }
+      if (_onlyReward && !item.hasReward) return false;
       if (query.isEmpty) return true;
       final haystack = normalizeText(
         '${item.title} ${item.description} ${item.category} '
-        '${item.neighborhood ?? ''}',
+        '${item.neighborhood ?? ''} ${item.reward}',
       );
       return haystack.contains(query);
     }).toList();
@@ -1361,6 +1445,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 _filterChip('Perdidos', _Filter.perdidos),
                 _filterChip('Encontrados', _Filter.encontrados),
                 _filterChip('Devolvidos', _Filter.devolvidos),
+                _rewardFilterChip(),
               ],
             ),
           ),
@@ -1435,6 +1520,50 @@ class _HomeScreenState extends State<HomeScreen> {
                 label,
                 style: TextStyle(
                   color: labelColor,
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Chip alternável de gratificação: ligado, mostra só itens que
+  /// oferecem recompensa pela devolução. Dourado quando ativo,
+  /// combinando com o selo de gratificação dos cards.
+  Widget _rewardFilterChip() {
+    final scheme = Theme.of(context).colorScheme;
+    final selected = _onlyReward;
+    return Padding(
+      padding: const EdgeInsets.only(right: 8),
+      child: GestureDetector(
+        onTap: () => setState(() => _onlyReward = !_onlyReward),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
+          decoration: BoxDecoration(
+            color: selected
+                ? AppColors.gold
+                : scheme.surfaceContainerHighest,
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(
+              color: selected ? AppColors.gold : scheme.outlineVariant,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (selected) ...[
+                const Icon(Icons.check, size: 15, color: AppColors.navy),
+                const SizedBox(width: 4),
+              ],
+              Text(
+                '💰 Gratificação',
+                style: TextStyle(
+                  color: selected ? AppColors.navy : scheme.onSurface,
                   fontSize: 13.5,
                   fontWeight: FontWeight.w700,
                 ),
@@ -1559,6 +1688,16 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Widget _buildList(List<ItemModel> items) {
     if (items.isEmpty) {
+      if (_onlyReward && _searchQuery.trim().isEmpty) {
+        return emptyState(
+          context,
+          icon: Icons.payments_outlined,
+          title: 'Nenhum item com gratificação',
+          subtitle:
+              'Nenhum registro com gratificação por aqui no momento.\n'
+              'Toque no filtro "💰 Gratificação" para ver todos de novo.',
+        );
+      }
       if (_searchQuery.trim().isNotEmpty) {
         return emptyState(
           context,
@@ -1610,8 +1749,13 @@ class _AddItemScreenState extends State<AddItemScreen> {
   final _titleController = TextEditingController();
   final _descriptionController = TextEditingController();
   final _neighborhoodController = TextEditingController();
+  final _rewardController = TextEditingController();
   final _proofController = TextEditingController();
   final _phoneController = TextEditingController();
+
+  /// Interruptor da gratificação: desligado, o campo nem aparece
+  /// e o registro é salvo sem recompensa.
+  bool _offerReward = false;
 
   String _type = ItemModel.typeEncontrado;
   String _category = ItemModel.categories.last;
@@ -1636,6 +1780,7 @@ class _AddItemScreenState extends State<AddItemScreen> {
     _titleController.dispose();
     _descriptionController.dispose();
     _neighborhoodController.dispose();
+    _rewardController.dispose();
     _proofController.dispose();
     _phoneController.dispose();
     super.dispose();
@@ -1719,6 +1864,7 @@ class _AddItemScreenState extends State<AddItemScreen> {
         neighborhood: _neighborhoodController.text.trim().isEmpty
             ? null
             : _neighborhoodController.text.trim(),
+        reward: _offerReward ? _rewardController.text.trim() : '',
       );
 
       await itemService.addItem(item);
@@ -1833,7 +1979,30 @@ class _AddItemScreenState extends State<AddItemScreen> {
                 prefixIcon: Icon(Icons.place_outlined),
               ),
             ),
-            const SizedBox(height: 18),
+            const SizedBox(height: 6),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Ofereço gratificação'),
+              subtitle: const Text(
+                'Quem devolver recebe a gratificação combinada '
+                'diretamente com você.',
+              ),
+              secondary: const Icon(Icons.payments_outlined),
+              value: _offerReward,
+              onChanged: (value) => setState(() => _offerReward = value),
+            ),
+            if (_offerReward) ...[
+              TextFormField(
+                controller: _rewardController,
+                decoration: const InputDecoration(
+                  labelText: 'Valor ou descrição (ex.: R\$ 50)',
+                  hintText: 'Opcional — pode combinar depois pelo WhatsApp',
+                  prefixIcon: Icon(Icons.attach_money),
+                ),
+              ),
+              const SizedBox(height: 4),
+            ],
+            const SizedBox(height: 12),
             Text(
               'Foto do item',
               style: Theme.of(context).textTheme.titleMedium,
@@ -2290,13 +2459,37 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
                 children: [
                   statusPill(item),
-                  const SizedBox(width: 8),
                   categoryPill(context, item.category),
+                  if (item.hasReward) rewardPill(item),
                 ],
               ),
+              if (item.hasReward) ...[
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Icon(
+                      Icons.payments_outlined,
+                      size: 15,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                    const SizedBox(width: 4),
+                    Expanded(
+                      child: Text(
+                        'A gratificação é combinada diretamente '
+                        'entre vocês na entrega.',
+                        style: textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
               const SizedBox(height: 14),
               Text(
                 item.title,
@@ -2433,6 +2626,18 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
                 else
                   _contactCard(item),
               ],
+              const SizedBox(height: 12),
+              // Compartilhar fica visível para qualquer visitante
+              // (autor, dono procurando ou só curioso): é a
+              // divulgação gratuita do app.
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size.fromHeight(52),
+                ),
+                onPressed: () => shareItem(item),
+                icon: const Icon(Icons.share_outlined),
+                label: const Text('Compartilhar'),
+              ),
             ],
           ),
         ),
