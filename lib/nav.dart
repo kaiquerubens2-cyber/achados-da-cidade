@@ -22,6 +22,7 @@ import 'package:achados_da_cidade/services/chat_service.dart';
 import 'package:achados_da_cidade/services/claim_service.dart';
 import 'package:achados_da_cidade/services/item_service.dart';
 import 'package:achados_da_cidade/services/match_service.dart';
+import 'package:achados_da_cidade/services/analytics_service.dart';
 import 'package:achados_da_cidade/services/notification_service.dart';
 import 'package:achados_da_cidade/theme.dart';
 
@@ -31,6 +32,7 @@ const LatLng kAtalaia = LatLng(-9.5036, -36.0125);
 class AppRouter {
   static GoRouter createRouter(AuthService authService) {
     final router = GoRouter(
+      observers: [AnalyticsService.observer],
       initialLocation: '/',
       routes: [
         GoRoute(
@@ -366,6 +368,7 @@ Future<void> shareItem(ItemModel item) async {
       ? 'https://kaiquerubens2-cyber.github.io/achados-da-cidade/'
       : 'https://kaiquerubens2-cyber.github.io/achados-da-cidade/?item=$itemId';
   final text = '$withReward\n\nVeja o item e baixe o app: $link';
+  AnalyticsService.logShare();
   try {
     await SharePlus.instance.share(
       ShareParams(
