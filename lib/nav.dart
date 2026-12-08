@@ -3492,15 +3492,36 @@ class NotificationSettingsCard extends StatefulWidget {
       _NotificationSettingsCardState();
 }
 
-class _NotificationSettingsCardState extends State<NotificationSettingsCard> {
+class _NotificationSettingsCardState extends State<NotificationSettingsCard>
+    with WidgetsBindingObserver {
   bool _enabled = true;
   String _types = NotificationService.typesTodos;
   bool _loaded = false;
 
+  /// Permissão de notificações do Android: true = liberada,
+  /// false = bloqueada, null = ainda conferindo.
+  bool? _permissionGranted;
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _load();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Ao voltar das configurações do celular, reconfere a
+    // permissão para a linha de status refletir a mudança.
+    if (state == AppLifecycleState.resumed) {
+      _refreshPermission();
+    }
   }
 
   Future<void> _load() async {
@@ -3511,6 +3532,17 @@ class _NotificationSettingsCardState extends State<NotificationSettingsCard> {
       _types = settings.types;
       _loaded = true;
     });
+    await _refreshPermission();
+  }
+
+  Future<void> _refreshPermission() async {
+    final granted = await NotificationService.permissionGranted();
+    if (!mounted) return;
+    setState(() => _permissionGranted = granted);
+  }
+
+  Future<void> _openSettings() async {
+    await NotificationService.openAppNotificationSettings();
   }
 
   Future<void> _onToggle(bool value) async {
@@ -3518,6 +3550,7 @@ class _NotificationSettingsCardState extends State<NotificationSettingsCard> {
     await NotificationService.setEnabled(value);
     if (value) {
       await NotificationService.requestPermissionIfNeeded(force: true);
+      await _refreshPermission();
     }
   }
 
@@ -3530,13 +3563,28 @@ class _NotificationSettingsCardState extends State<NotificationSettingsCard> {
   Future<void> _testNotification() async {
     final ok = await NotificationService.showTestNotification();
     if (!mounted) return;
-    showMessage(
-      context,
-      ok
-          ? 'Notificação de teste enviada! Veja na barra de notificações.'
-          : 'Permissão negada. Libere as notificações do app nas '
-              'configurações do celular.',
-    );
+    await _refreshPermission();
+    if (!mounted) return;
+    if (ok) {
+      showMessage(
+        context,
+        'Notificação de teste enviada! Veja na barra de notificações.',
+      );
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text(
+            'Permissão negada. Libere as notificações do app nas '
+            'configurações do celular.',
+          ),
+          action: SnackBarAction(
+            label: 'Abrir configurações',
+            onPressed: _openSettings,
+          ),
+          duration: const Duration(seconds: 8),
+        ),
+      );
+    }
   }
 
   @override
@@ -3564,6 +3612,28 @@ class _NotificationSettingsCardState extends State<NotificationSettingsCard> {
               value: _enabled,
               onChanged: _loaded ? _onToggle : null,
             ),
+            const SizedBox(height: 4),
+            Text(
+              _permissionGranted == null
+                  ? 'Permissão do Android: conferindo…'
+                  : _permissionGranted!
+                      ? 'Permissão do Android: liberada ✅'
+                      : 'Permissão do Android: bloqueada ❌',
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+            if (_permissionGranted == false) ...[
+              const SizedBox(height: 4),
+              const Text(
+                'Sem essa permissão, o Android não mostra os avisos. '
+                'Libere nas configurações do celular.',
+              ),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                onPressed: _openSettings,
+                icon: const Icon(Icons.settings_outlined),
+                label: const Text('Abrir configurações'),
+              ),
+            ],
             if (_enabled) ...[
               const SizedBox(height: 4),
               const Text(
