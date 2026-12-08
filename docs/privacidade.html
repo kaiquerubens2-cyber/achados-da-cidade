@@ -48,10 +48,11 @@
     <p>Coletamos apenas o necessário para o app funcionar:</p>
     <ul>
       <li><strong>Dados da conta:</strong> nome e e-mail informados no cadastro (necessários para publicar anúncios e conversar no chat). Visitantes sem conta podem apenas ver o mapa e os anúncios.</li>
-      <li><strong>Dados dos anúncios:</strong> título, descrição, categoria, bairro, foto do item, localização marcada no mapa, gratificação (se oferecida) e o "detalhe secreto" usado para comprovar a posse do item.</li>
-      <li><strong>Contato:</strong> o número de WhatsApp/telefone que você decidir informar no anúncio. Ele <strong>não fica visível</strong> para qualquer pessoa: só é liberado depois que a outra pessoa comprova, pelo detalhe secreto, que o item é dela.</li>
-      <li><strong>Mensagens do chat:</strong> as conversas dentro do app entre quem perdeu e quem achou um item.</li>
-      <li><strong>Localização do aparelho:</strong> usada apenas quando você toca no botão de localizar no mapa, para centralizar a tela na sua posição. O app não acompanha sua localização em segundo plano.</li>
+      <li><strong>Dados dos anúncios:</strong> título, descrição, categoria, bairro, foto do item, região aproximada marcada no mapa (arredondada para uma área de cerca de 250 metros), gratificação (se oferecida) e o "detalhe secreto" usado para comprovar a posse do item.</li>
+      <li><strong>Contato:</strong> o número de WhatsApp/telefone que você decidir informar no anúncio. Ele <strong>não fica visível</strong> para qualquer pessoa: fica guardado em área privada e só é liberado depois que você, dono do anúncio, aprova a comprovação de posse de quem reivindicou o item (no máximo 3 tentativas por pessoa).</li>
+      <li><strong>Reivindicações:</strong> a resposta que uma pessoa envia para comprovar que o item é dela (ou que ela o achou). Ela é visível apenas para quem publicou o anúncio, que aprova ou recusa.</li>
+      <li><strong>Mensagens do chat:</strong> as conversas dentro do app entre quem perdeu e quem achou um item. O chat só pode ser aberto depois da comprovação aprovada.</li>
+      <li><strong>Localização do aparelho:</strong> usada apenas quando você toca no botão de usar sua localização. O ponto exato que você marca fica guardado em área privada e só é compartilhado no chat, depois da comprovação aprovada. O app não acompanha sua localização em segundo plano.</li>
     </ul>
     <p>Não coletamos dados de pagamento, não pedimos documentos de identidade e não vendemos dados pessoais.</p>
   </div>
@@ -69,14 +70,15 @@
   <div class="card">
     <h2>4. O que é público e o que é privado</h2>
     <ul>
-      <li><strong>Público:</strong> foto, título, descrição, categoria, bairro, localização marcada no mapa e gratificação dos anúncios. Pense nisso como um cartaz na praça: não publique informações pessoais na descrição ou na foto.</li>
-      <li><strong>Privado:</strong> seu e-mail, o detalhe secreto de comprovação, seu telefone (liberado só após a comprovação de posse) e as mensagens do chat (visíveis apenas para os dois participantes da conversa).</li>
+      <li><strong>Público:</strong> foto, título, descrição, categoria, bairro, região aproximada no mapa (cerca de 250 metros), gratificação, nome de quem publicou e data do anúncio. Pense nisso como um cartaz na praça: não publique informações pessoais na descrição ou na foto, e marque um ponto de referência próximo em vez da sua casa.</li>
+      <li><strong>Privado:</strong> seu e-mail, o detalhe secreto de comprovação, o ponto exato que você marcou, seu telefone (liberado só depois que você aprova a comprovação de posse), as respostas das reivindicações (visíveis só para quem publicou o anúncio) e as mensagens do chat (visíveis apenas para os dois participantes da conversa).</li>
     </ul>
   </div>
 
   <div class="card">
     <h2>5. Onde os dados ficam</h2>
-    <p>Os dados são armazenados nos serviços do <strong>Google Firebase</strong> (autenticação e banco de dados), com regras de segurança que limitam quem pode ler, criar, editar ou excluir cada informação. Apenas o autor de um anúncio pode editá-lo ou excluí-lo, e apenas os participantes de uma conversa podem lê-la.</p>
+    <p>Os dados são armazenados nos serviços do <strong>Google Firebase</strong> (autenticação e banco de dados), com regras de segurança que limitam quem pode ler, criar, editar ou excluir cada informação. Os dados privados de cada anúncio (detalhe secreto, telefone e ponto exato) ficam em área separada, acessível apenas a quem publicou — e o telefone, também a quem teve a comprovação aprovada. Apenas o autor de um anúncio pode excluí-lo, e apenas os participantes de uma conversa podem lê-la.</p>
+    <p>O tratamento dos dados se baseia no seu consentimento e na execução do serviço que você pede ao usar o app (publicar anúncios, reivindicar itens e conversar), conforme a Lei Geral de Proteção de Dados (LGPD). Os anúncios permanecem visíveis enquanto você os mantiver no app; ao excluir um anúncio, ele e seus dados privados são apagados.</p>
   </div>
 
   <div class="card">
@@ -90,7 +92,7 @@
     <ul>
       <li><strong>Excluir seus anúncios</strong> a qualquer momento, direto no app (em "Meus registros");</li>
       <li><strong>Pedir a exclusão da sua conta e dos seus dados</strong> enviando um e-mail para <a href="mailto:kaiquerubens2@gmail.com?subject=Achados%20da%20Cidade%20%E2%80%94%20exclus%C3%A3o%20de%20dados">kaiquerubens2@gmail.com</a> — atendemos em até 15 dias;</li>
-      <li><strong>Corrigir seus dados</strong> editando os anúncios no app ou pedindo pelo e-mail acima;</li>
+      <li><strong>Corrigir seus dados</strong> excluindo e republicando o anúncio no app, ou pedindo pelo e-mail acima;</li>
       <li><strong>Desligar as notificações</strong> nas configurações do app ou do celular.</li>
     </ul>
   </div>
