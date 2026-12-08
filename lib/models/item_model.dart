@@ -1,16 +1,30 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 
-/// Modelo de um registro do Achados da Cidade.
+/// Modelo público de um registro do Achados da Cidade.
 ///
 /// Um registro pode ser um item PERDIDO (alguém procura) ou ENCONTRADO
 /// (alguém achou e quer devolver). O status indica se ele ainda está
 /// ABERTO (aguardando o dono) ou se já foi DEVOLVIDO.
+///
+/// SEGURANÇA (correção A1): este modelo contém SOMENTE os campos
+/// públicos do documento `items/{id}`. O detalhe secreto, o telefone
+/// e as coordenadas exatas vivem em [ItemPrivateData], gravados nos
+/// documentos privados `items/{id}/private/proof` e
+/// `items/{id}/private/contact`, que as regras do Firestore só
+/// liberam para o autor (e, no caso do telefone, para quem tiver a
+/// reivindicação aprovada). As coordenadas públicas são arredondadas
+/// para a grade de 0,0025° (~250 m) — ver [roundToGrid].
 class ItemModel {
   final String id;
   final String title;
   final String description;
+
+  /// Latitude PÚBLICA, já arredondada para a grade de 0,0025°.
   final double latitude;
+
+  /// Longitude PÚBLICA, já arredondada para a grade de 0,0025°.
   final double longitude;
+
   final String category;
 
   /// 'perdido' ou 'encontrado'
@@ -24,25 +38,9 @@ class ItemModel {
   /// caber no limite de 1 MB por documento.
   final String? imageBase64;
 
-  /// URL pública da foto (legado da época do Firebase Storage).
-  /// Mantida apenas para compatibilidade com registros antigos.
-  final String? imageUrl;
-
-  /// Caminho local antigo da foto (legado de versões anteriores).
-  /// Mantido apenas para compatibilidade com registros antigos.
-  final String? imagePath;
-
   final DateTime createdAt;
   final String authorId;
   final String authorName;
-
-  /// WhatsApp de quem publicou (somente números, com DDD).
-  final String contactPhone;
-
-  /// Detalhe secreto que só o dono do item sabe (opcional).
-  /// Não é exibido publicamente: serve para comprovar a posse
-  /// antes de revelar o contato de quem publicou.
-  final String? proofHint;
 
   /// Bairro ou ponto de referência (opcional).
   final String? neighborhood;
@@ -63,11 +61,7 @@ class ItemModel {
     required this.createdAt,
     required this.authorId,
     required this.authorName,
-    required this.contactPhone,
     this.imageBase64,
-    this.imageUrl,
-    this.imagePath,
-    this.proofHint,
     this.neighborhood,
     this.reward = '',
   });
@@ -87,6 +81,15 @@ class ItemModel {
     'Outros',
   ];
 
+  /// Categorias sensíveis: para itens ENCONTRADOS delas, o detalhe
+  /// secreto é obrigatório no formulário (são os itens que mais
+  /// atraem golpes de falsa posse).
+  static const List<String> sensitiveCategories = [
+    'Documentos',
+    'Carteira/Bolsa',
+    'Eletrônicos',
+  ];
+
   bool get isLost => type == typePerdido;
   bool get isFound => type == typeEncontrado;
   bool get isReturned => status == statusDevolvido;
@@ -94,6 +97,13 @@ class ItemModel {
 
   /// Verdadeiro quando o registro oferece gratificação pela devolução.
   bool get hasReward => reward.trim().isNotEmpty;
+
+  /// Arredonda uma coordenada para a grade pública de 0,0025°
+  /// (cerca de 250 m). As regras do Firestore rejeitam coordenadas
+  /// fora dessa grade, para o pin público nunca revelar o endereço
+  /// exato de quem publicou.
+  static double roundToGrid(double v) =>
+      double.parse(((v / 0.0025).round() * 0.0025).toStringAsFixed(4));
 
   ItemModel copyWith({
     String? title,
@@ -104,13 +114,9 @@ class ItemModel {
     String? type,
     String? status,
     String? imageBase64,
-    String? imageUrl,
-    String? imagePath,
     DateTime? createdAt,
     String? authorId,
     String? authorName,
-    String? contactPhone,
-    String? proofHint,
     String? neighborhood,
     String? reward,
   }) {
@@ -124,18 +130,21 @@ class ItemModel {
       type: type ?? this.type,
       status: status ?? this.status,
       imageBase64: imageBase64 ?? this.imageBase64,
-      imageUrl: imageUrl ?? this.imageUrl,
-      imagePath: imagePath ?? this.imagePath,
       createdAt: createdAt ?? this.createdAt,
       authorId: authorId ?? this.authorId,
       authorName: authorName ?? this.authorName,
-      contactPhone: contactPhone ?? this.contactPhone,
-      proofHint: proofHint ?? this.proofHint,
       neighborhood: neighborhood ?? this.neighborhood,
       reward: reward ?? this.reward,
     );
   }
 
+  /// Mapa do documento PÚBLICO. Contém apenas os campos que as
+  /// regras do Firestore aceitam em `items/{id}` — nenhum dado
+  /// privado pode entrar aqui.
+  ///
+  /// Na criação, o serviço substitui `createdAt` por
+  /// `FieldValue.serverTimestamp()` (as regras exigem o horário do
+  /// servidor); o valor daqui serve para os demais usos do modelo.
   Map<String, dynamic> toMap() {
     return {
       'title': title,
@@ -146,20 +155,16 @@ class ItemModel {
       'type': type,
       'status': status,
       'imageBase64': imageBase64,
-      'imageUrl': imageUrl,
-      'imagePath': imagePath,
       'createdAt': Timestamp.fromDate(createdAt),
       'authorId': authorId,
       'authorName': authorName,
-      'contactPhone': contactPhone,
-      'proofHint': proofHint,
       'neighborhood': neighborhood,
       'reward': reward,
     };
   }
 
   /// Cria um ItemModel a partir de um documento do Firestore.
-  /// Campos ausentes (registros antigos) recebem padrões sensatos.
+  /// Campos ausentes recebem padrões sensatos.
   factory ItemModel.fromMap(String id, Map<String, dynamic> map) {
     return ItemModel(
       id: id,
@@ -171,13 +176,9 @@ class ItemModel {
       type: (map['type'] as String?) ?? typeEncontrado,
       status: (map['status'] as String?) ?? statusAberto,
       imageBase64: map['imageBase64'] as String?,
-      imageUrl: map['imageUrl'] as String?,
-      imagePath: map['imagePath'] as String?,
       createdAt: _toDateTime(map['createdAt']),
       authorId: (map['authorId'] as String?) ?? '',
       authorName: (map['authorName'] as String?) ?? 'Usuário',
-      contactPhone: (map['contactPhone'] as String?) ?? '',
-      proofHint: map['proofHint'] as String?,
       neighborhood: map['neighborhood'] as String?,
       reward: (map['reward'] as String?) ?? '',
     );
@@ -197,5 +198,137 @@ class ItemModel {
       return DateTime.tryParse(value) ?? DateTime.fromMillisecondsSinceEpoch(0);
     }
     return DateTime.fromMillisecondsSinceEpoch(0);
+  }
+
+  /// Como [_toDateTime], mas devolve null quando o valor está
+  /// ausente ou ainda aguarda a confirmação do servidor
+  /// (serverTimestamp pendente). Usado por [ItemClaim].
+  static DateTime? _toDateTimeOrNull(dynamic value) {
+    if (value is Timestamp) return value.toDate();
+    if (value is int) return DateTime.fromMillisecondsSinceEpoch(value);
+    if (value is String) return DateTime.tryParse(value);
+    return null;
+  }
+}
+
+/// Dados PRIVADOS de um item, guardados fora do documento público:
+///
+/// - `items/{id}/private/proof`: [proofHint] e as coordenadas
+///   exatas — só o autor do item pode ler;
+/// - `items/{id}/private/contact`: [contactPhone] — o autor e quem
+///   tiver a reivindicação aprovada podem ler.
+class ItemPrivateData {
+  /// Detalhe secreto que só o dono do item sabe (opcional).
+  /// Nunca é exibido publicamente: quem reivindica o item escreve
+  /// a sua resposta, e o autor confere aqui se combina.
+  final String? proofHint;
+
+  /// Coordenadas exatas do pin marcado no formulário. O mapa
+  /// público mostra só a região (coordenadas arredondadas); o local
+  /// exato só é compartilhado pelo autor, no chat, após a aprovação.
+  final double? exactLatitude;
+  final double? exactLongitude;
+
+  /// WhatsApp de quem publicou (somente números, com DDD).
+  final String contactPhone;
+
+  const ItemPrivateData({
+    this.proofHint,
+    this.exactLatitude,
+    this.exactLongitude,
+    required this.contactPhone,
+  });
+
+  /// Mapa do documento `private/proof`.
+  Map<String, dynamic> toProofMap() {
+    return {
+      'proofHint': proofHint,
+      'exactLatitude': exactLatitude,
+      'exactLongitude': exactLongitude,
+    };
+  }
+
+  /// Mapa do documento `private/contact`.
+  Map<String, dynamic> toContactMap() {
+    return {
+      'contactPhone': contactPhone,
+    };
+  }
+
+  /// Monta os dados privados a partir dos dois documentos privados
+  /// (qualquer um pode vir nulo, se não existir ou não for legível).
+  factory ItemPrivateData.fromMaps({
+    Map<String, dynamic>? proof,
+    Map<String, dynamic>? contact,
+  }) {
+    return ItemPrivateData(
+      proofHint: proof?['proofHint'] as String?,
+      exactLatitude: proof == null
+          ? null
+          : (proof['exactLatitude'] as num?)?.toDouble(),
+      exactLongitude: proof == null
+          ? null
+          : (proof['exactLongitude'] as num?)?.toDouble(),
+      contactPhone: (contact?['contactPhone'] as String?) ?? '',
+    );
+  }
+}
+
+/// Uma reivindicação de posse (`items/{id}/claims/{claimerId}`).
+///
+/// Quem acha que o item é seu (ou que achou o item perdido) envia
+/// uma [answer] descrevendo um detalhe que só o dono sabe. O autor
+/// do item confere a resposta e aprova ou recusa. São no máximo 3
+/// tentativas — o limite é imposto pelas regras do Firestore.
+class ItemClaim {
+  static const String statusPendente = 'pendente';
+  static const String statusAprovada = 'aprovada';
+  static const String statusRecusada = 'recusada';
+
+  /// Uid de quem reivindica (também é o id do documento).
+  final String claimerId;
+
+  /// Nome de exibição de quem reivindica (nunca derivado do e-mail).
+  final String claimerName;
+
+  /// Resposta ao detalhe secreto, escrita por quem reivindica.
+  final String answer;
+
+  /// 'pendente', 'aprovada' ou 'recusada'.
+  final String status;
+
+  /// Quantas tentativas já foram feitas (1 a 3).
+  final int attempts;
+
+  final DateTime? createdAt;
+  final DateTime? updatedAt;
+
+  const ItemClaim({
+    required this.claimerId,
+    required this.claimerName,
+    required this.answer,
+    required this.status,
+    required this.attempts,
+    this.createdAt,
+    this.updatedAt,
+  });
+
+  bool get isPending => status == statusPendente;
+  bool get isApproved => status == statusAprovada;
+  bool get isRefused => status == statusRecusada;
+
+  /// Tentativas que ainda restam depois de uma recusa.
+  int get attemptsLeft => 3 - attempts;
+
+  factory ItemClaim.fromMap(String claimerId, Map<String, dynamic> map) {
+    return ItemClaim(
+      claimerId: (map['claimerId'] as String?) ?? claimerId,
+      claimerName: (map['claimerName'] as String?) ?? 'Usuário',
+      answer: (map['answer'] as String?) ?? '',
+      status: (map['status'] as String?) ?? statusPendente,
+      attempts: (map['attempts'] as num?)?.toInt() ?? 1,
+      createdAt: ItemModel._toDateTimeOrNull(map['createdAt']),
+      updatedAt: ItemModel._toDateTimeOrNull(map['updatedAt']),
+    );
   }
 }
