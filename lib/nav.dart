@@ -17,6 +17,7 @@ import 'package:uuid/uuid.dart';
 
 import 'package:achados_da_cidade/models/item_model.dart';
 import 'package:achados_da_cidade/services/auth_service.dart';
+import 'package:achados_da_cidade/services/chat_service.dart';
 import 'package:achados_da_cidade/services/item_service.dart';
 import 'package:achados_da_cidade/services/match_service.dart';
 import 'package:achados_da_cidade/services/notification_service.dart';
@@ -57,6 +58,15 @@ class AppRouter {
           builder: (context, state) => const MatchesScreen(),
         ),
         GoRoute(
+          path: '/conversas',
+          builder: (context, state) => const ConversationsScreen(),
+        ),
+        GoRoute(
+          path: '/chat/:id',
+          builder: (context, state) =>
+              ChatScreen(chatId: state.pathParameters['id']!),
+        ),
+        GoRoute(
           path: '/item/:id',
           builder: (context, state) =>
               ItemDetailScreen(itemId: state.pathParameters['id']!),
@@ -76,6 +86,47 @@ class AppRouter {
 // ---------------------------------------------------------------------------
 // Utilidades
 // ---------------------------------------------------------------------------
+
+/// Avatar circular com as iniciais do nome (para listas de conversa).
+Widget initialsAvatar(String name, {double radius = 22}) {
+  final parts = name.trim().split(RegExp(r'\s+'))
+      .where((part) => part.isNotEmpty)
+      .toList();
+  var initials = '?';
+  if (parts.isNotEmpty) {
+    initials = parts.first[0].toUpperCase();
+    if (parts.length > 1) {
+      initials += parts.last[0].toUpperCase();
+    }
+  }
+  return CircleAvatar(
+    radius: radius,
+    backgroundColor: AppColors.emerald,
+    child: Text(
+      initials,
+      style: const TextStyle(
+        color: Colors.white,
+        fontWeight: FontWeight.w800,
+        fontSize: 15,
+      ),
+    ),
+  );
+}
+
+/// Horário curto para listas de conversa:
+/// "agora", "há 5 min", "ontem", "14:32" (hoje) ou "08/12".
+String chatTimeLabel(DateTime? date) {
+  if (date == null) return '';
+  final now = DateTime.now();
+  final diff = now.difference(date);
+  if (diff.inMinutes < 1) return 'agora';
+  if (diff.inMinutes < 60) return 'há ${diff.inMinutes} min';
+  final today = DateTime(now.year, now.month, now.day);
+  final messageDay = DateTime(date.year, date.month, date.day);
+  if (messageDay == today) return DateFormat('HH:mm').format(date);
+  if (today.difference(messageDay).inDays == 1) return 'ontem';
+  return DateFormat('dd/MM').format(date);
+}
 
 String relativeDate(DateTime date) {
   final now = DateTime.now();
@@ -1497,6 +1548,51 @@ class _HomeScreenState extends State<HomeScreen> {
           onPressed: () => context.go('/'),
         ),
         actions: [
+          // Conversas do chat interno, com selo de não lidas
+          // (só aparece para quem está logado).
+          if (auth.isAuthenticated)
+            StreamBuilder<int>(
+              stream: ChatService().unreadCountStream(auth.uid ?? ''),
+              builder: (context, snapshot) {
+                final unread = snapshot.data ?? 0;
+                return IconButton(
+                  tooltip: 'Conversas',
+                  padding: const EdgeInsets.all(6),
+                  constraints:
+                      const BoxConstraints(minWidth: 42, minHeight: 42),
+                  onPressed: () => context.push('/conversas'),
+                  icon: Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      const Icon(Icons.forum_outlined),
+                      if (unread > 0)
+                        Positioned(
+                          right: -6,
+                          top: -5,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 5,
+                              vertical: 1,
+                            ),
+                            decoration: BoxDecoration(
+                              color: AppColors.gold,
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Text(
+                              unread > 9 ? '9+' : '$unread',
+                              style: const TextStyle(
+                                color: AppColors.navy,
+                                fontSize: 10,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                );
+              },
+            ),
           // Pílula dourada com texto: deixa claro que ali estão o
           // "Sobre o app" e os contatos do criador.
           Padding(
@@ -2485,6 +2581,42 @@ class ItemDetailScreen extends StatefulWidget {
 class _ItemDetailScreenState extends State<ItemDetailScreen> {
   bool _contactRevealed = false;
   bool _working = false;
+  bool _openingChat = false;
+
+  /// Abre o chat interno com o autor do item (após a prova de posse).
+  /// Sem login, leva para a tela de entrada: conversar pelo app
+  /// exige conta, para ninguém precisar expor o WhatsApp.
+  Future<void> _openChat(ItemModel item) async {
+    final auth = context.read<AuthService>();
+    if (!auth.isAuthenticated) {
+      showMessage(
+        context,
+        'Entre para conversar com segurança pelo app.',
+      );
+      context.push('/login');
+      return;
+    }
+    if (item.authorId.trim().isEmpty) {
+      showMessage(
+        context,
+        'Este registro antigo não tem autor identificado para conversar.',
+      );
+      return;
+    }
+    setState(() => _openingChat = true);
+    try {
+      final chatId = await ChatService().openChat(
+        item: item,
+        otherUid: item.authorId,
+        otherName: item.authorName,
+      );
+      if (mounted) context.push('/chat/$chatId');
+    } on ChatException catch (e) {
+      if (mounted) showMessage(context, e.message);
+    } finally {
+      if (mounted) setState(() => _openingChat = false);
+    }
+  }
 
   Future<void> _startClaim(ItemModel item) async {
     final hint = item.proofHint;
@@ -2839,6 +2971,7 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
                 else
                   _contactCard(item),
               ],
+              if (isAuthor) _itemConversations(context, item, auth),
               if (matches.isNotEmpty) ...[
                 const SizedBox(height: 20),
                 Row(
@@ -2973,6 +3106,101 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
     }
   }
 
+  /// Conversas que outras pessoas abriram sobre este item
+  /// (visível só para o dono do registro).
+  Widget _itemConversations(
+    BuildContext context,
+    ItemModel item,
+    AuthService auth,
+  ) {
+    final textTheme = Theme.of(context).textTheme;
+    final scheme = Theme.of(context).colorScheme;
+    return StreamBuilder<List<ChatSummary>>(
+      stream: ChatService().myChatsStream(auth.uid ?? ''),
+      builder: (context, snapshot) {
+        final chats = (snapshot.data ?? const <ChatSummary>[])
+            .where((chat) => chat.itemId == item.id)
+            .toList();
+        if (chats.isEmpty) return const SizedBox.shrink();
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const SizedBox(height: 20),
+            Row(
+              children: [
+                const Text('💬', style: TextStyle(fontSize: 17)),
+                const SizedBox(width: 6),
+                Text(
+                  'Conversas sobre este item',
+                  style: textTheme.titleMedium
+                      ?.copyWith(fontWeight: FontWeight.w800),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            for (final chat in chats) ...[
+              Card(
+                child: InkWell(
+                  onTap: () => context.push('/chat/${chat.chatId}'),
+                  borderRadius: BorderRadius.circular(20),
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Row(
+                      children: [
+                        initialsAvatar(chat.otherName),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                chat.otherName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: textTheme.titleSmall?.copyWith(
+                                  fontWeight: chat.unread
+                                      ? FontWeight.w800
+                                      : FontWeight.w700,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                chat.lastMessage.isEmpty
+                                    ? 'Conversa iniciada'
+                                    : chat.lastMessage,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: textTheme.bodySmall?.copyWith(
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (chat.unread)
+                          Container(
+                            width: 10,
+                            height: 10,
+                            margin: const EdgeInsets.only(right: 6),
+                            decoration: const BoxDecoration(
+                              color: AppColors.gold,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                        const Icon(Icons.chevron_right),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+            ],
+          ],
+        );
+      },
+    );
+  }
+
   Widget _contactCard(ItemModel item) {
     final phone = item.contactPhone;
     final formattedPhone = formatPhoneBr(phone);
@@ -3037,16 +3265,41 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
                 ),
             ],
           ),
+          const SizedBox(height: 8),
+          // Caminho principal: conversar dentro do app, sem expor
+          // o número de ninguém.
+          ElevatedButton.icon(
+            style: ElevatedButton.styleFrom(
+              minimumSize: const Size.fromHeight(50),
+              backgroundColor: AppColors.emerald,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: _openingChat ? null : () => _openChat(item),
+            icon: _openingChat
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
+                  )
+                : const Icon(Icons.forum_outlined),
+            label: const Text('Conversar no app'),
+          ),
           if (hasWhatsAppNumber) ...[
             const SizedBox(height: 8),
-            ElevatedButton.icon(
-              style: ElevatedButton.styleFrom(
+            OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
                 minimumSize: const Size.fromHeight(48),
-                backgroundColor: const Color(0xFF128C7E),
-                foregroundColor: Colors.white,
+                foregroundColor: const Color(0xFF128C7E),
+                side: const BorderSide(
+                  color: Color(0xFF128C7E),
+                  width: 1.4,
+                ),
               ),
               onPressed: () => _openWhatsApp(item),
-              icon: const Icon(Icons.chat),
+              icon: const Icon(Icons.chat_outlined),
               label: const Text('Chamar no WhatsApp'),
             ),
           ],
@@ -3450,6 +3703,535 @@ class _NotificationSettingsCardState extends State<NotificationSettingsCard> {
             ],
           ],
         ),
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Conversas (chat interno)
+// ---------------------------------------------------------------------------
+
+/// Lista das conversas do usuário: cada conversa é ligada a um item
+/// e a outra pessoa, e só nasce depois da prova de posse.
+class ConversationsScreen extends StatelessWidget {
+  const ConversationsScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final auth = context.watch<AuthService>();
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Conversas'),
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back),
+          onPressed: () {
+            if (context.canPop()) {
+              context.pop();
+            } else {
+              context.go('/home');
+            }
+          },
+        ),
+      ),
+      body: _buildBody(context, auth),
+    );
+  }
+
+  Widget _buildBody(BuildContext context, AuthService auth) {
+    if (!auth.isAuthenticated) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              emptyState(
+                context,
+                icon: Icons.person_outline,
+                title: 'Entre na sua conta',
+                subtitle:
+                    'Entre na sua conta para conversar com segurança '
+                    'pelo app, sem expor seu WhatsApp.',
+              ),
+              const SizedBox(height: 8),
+              ElevatedButton(
+                onPressed: () => context.go('/login'),
+                child: const Text('Entrar'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final textTheme = Theme.of(context).textTheme;
+    final scheme = Theme.of(context).colorScheme;
+
+    return StreamBuilder<List<ChatSummary>>(
+      stream: ChatService().myChatsStream(auth.uid ?? ''),
+      builder: (context, snapshot) {
+        if (snapshot.connectionState == ConnectionState.waiting &&
+            !snapshot.hasData) {
+          return const Center(child: CircularProgressIndicator());
+        }
+        if (snapshot.hasError) {
+          return emptyState(
+            context,
+            icon: Icons.cloud_off_outlined,
+            title: 'Não foi possível carregar',
+            subtitle:
+                'Verifique sua conexão e tente de novo em instantes.',
+          );
+        }
+        final chats = snapshot.data ?? const <ChatSummary>[];
+        if (chats.isEmpty) {
+          return emptyState(
+            context,
+            icon: Icons.forum_outlined,
+            title: 'Nenhuma conversa ainda',
+            subtitle:
+                'Quando alguém provar que um item é dela, '
+                'a conversa aparece aqui.',
+          );
+        }
+        return ListView.separated(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+          itemCount: chats.length,
+          separatorBuilder: (context, index) => const SizedBox(height: 10),
+          itemBuilder: (context, index) {
+            final chat = chats[index];
+            return Card(
+              child: InkWell(
+                onTap: () => context.push('/chat/${chat.chatId}'),
+                borderRadius: BorderRadius.circular(20),
+                child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Row(
+                    children: [
+                      initialsAvatar(chat.otherName),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              chat.otherName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: textTheme.titleSmall?.copyWith(
+                                fontWeight: chat.unread
+                                    ? FontWeight.w800
+                                    : FontWeight.w700,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              chat.lastMessage.isEmpty
+                                  ? 'Sobre: ${chat.itemTitle}'
+                                  : '${chat.itemTitle} • ${chat.lastMessage}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: textTheme.bodySmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                                fontWeight: chat.unread
+                                    ? FontWeight.w700
+                                    : FontWeight.w400,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          Text(
+                            chatTimeLabel(chat.lastMessageAt),
+                            style: textTheme.bodySmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          if (chat.unread)
+                            Container(
+                              width: 10,
+                              height: 10,
+                              decoration: const BoxDecoration(
+                                color: AppColors.gold,
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+}
+
+/// Tela de uma conversa: balões de mensagem, faixa de segurança e
+/// campo de envio. Ao abrir (e ao receber mensagens com a tela
+/// aberta), a conversa é marcada como lida.
+class ChatScreen extends StatefulWidget {
+  final String chatId;
+
+  const ChatScreen({super.key, required this.chatId});
+
+  @override
+  State<ChatScreen> createState() => _ChatScreenState();
+}
+
+class _ChatScreenState extends State<ChatScreen> {
+  final ChatService _chatService = ChatService();
+  final TextEditingController _controller = TextEditingController();
+  final ScrollController _scrollController = ScrollController();
+  bool _sending = false;
+  int _lastMessageCount = -1;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _chatService.markRead(widget.chatId);
+    });
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  void _scrollToBottom() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_scrollController.hasClients) {
+        _scrollController.jumpTo(
+          _scrollController.position.maxScrollExtent,
+        );
+      }
+    });
+  }
+
+  Future<void> _send() async {
+    final text = _controller.text.trim();
+    if (text.isEmpty || _sending) return;
+    setState(() => _sending = true);
+    _controller.clear();
+    try {
+      await _chatService.sendMessage(widget.chatId, text);
+      _scrollToBottom();
+    } on ChatException catch (e) {
+      if (mounted) {
+        _controller.text = text;
+        showMessage(context, e.message);
+      }
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final auth = context.watch<AuthService>();
+
+    if (!auth.isAuthenticated) {
+      return Scaffold(
+        appBar: AppBar(
+          title: const Text('Conversa'),
+          leading: IconButton(
+            icon: const Icon(Icons.arrow_back),
+            onPressed: () => context.go('/home'),
+          ),
+        ),
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                emptyState(
+                  context,
+                  icon: Icons.person_outline,
+                  title: 'Entre na sua conta',
+                  subtitle:
+                      'Entre para conversar com segurança pelo app.',
+                ),
+                const SizedBox(height: 8),
+                ElevatedButton(
+                  onPressed: () => context.go('/login'),
+                  child: const Text('Entrar'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    final myUid = auth.uid ?? '';
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+
+    return Scaffold(
+      appBar: AppBar(
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back),
+          onPressed: () {
+            if (context.canPop()) {
+              context.pop();
+            } else {
+              context.go('/conversas');
+            }
+          },
+        ),
+        title: StreamBuilder<ChatSummary?>(
+          stream: _chatService.chatStream(widget.chatId, myUid),
+          builder: (context, snapshot) {
+            final chat = snapshot.data;
+            return InkWell(
+              onTap: chat == null || chat.itemId.isEmpty
+                  ? null
+                  : () => context.push('/item/${chat.itemId}'),
+              child: Row(
+                children: [
+                  initialsAvatar(chat?.otherName ?? 'Conversa', radius: 17),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          chat?.otherName ?? 'Conversa',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        Text(
+                          chat == null
+                              ? 'Achados da Cidade'
+                              : 'Sobre: ${chat.itemTitle}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+        ),
+      ),
+      body: Column(
+        children: [
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            color: scheme.surfaceContainerHighest,
+            child: Row(
+              children: [
+                Icon(
+                  Icons.shield_outlined,
+                  size: 18,
+                  color: scheme.primary,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '🛡️ Combine a entrega em local público e movimentado. '
+                    'Nunca pague nada adiantado.',
+                    style: textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: StreamBuilder<List<ChatMessage>>(
+              stream: _chatService.messagesStream(widget.chatId),
+              builder: (context, snapshot) {
+                if (snapshot.connectionState == ConnectionState.waiting &&
+                    !snapshot.hasData) {
+                  return const Center(child: CircularProgressIndicator());
+                }
+                if (snapshot.hasError) {
+                  return emptyState(
+                    context,
+                    icon: Icons.cloud_off_outlined,
+                    title: 'Não foi possível carregar',
+                    subtitle:
+                        'Verifique sua conexão e tente de novo em instantes.',
+                  );
+                }
+                final messages = snapshot.data ?? const <ChatMessage>[];
+                if (messages.length != _lastMessageCount) {
+                  _lastMessageCount = messages.length;
+                  _scrollToBottom();
+                  // Chegou mensagem com a tela aberta: já conta
+                  // como lida.
+                  if (messages.isNotEmpty &&
+                      messages.last.senderId != myUid) {
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      _chatService.markRead(widget.chatId);
+                    });
+                  }
+                }
+                if (messages.isEmpty) {
+                  return Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(28),
+                      child: Text(
+                        'Conversa criada! Combine a entrega com segurança.\n'
+                        'Ninguém precisa mostrar o número de telefone aqui.',
+                        textAlign: TextAlign.center,
+                        style: textTheme.bodyMedium?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  );
+                }
+                return ListView.builder(
+                  controller: _scrollController,
+                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+                  itemCount: messages.length,
+                  itemBuilder: (context, index) {
+                    final message = messages[index];
+                    final mine = message.senderId == myUid;
+                    final time = DateFormat('HH:mm')
+                        .format(message.createdAt ?? DateTime.now());
+                    return Align(
+                      alignment:
+                          mine ? Alignment.centerRight : Alignment.centerLeft,
+                      child: Container(
+                        constraints: BoxConstraints(
+                          maxWidth: MediaQuery.of(context).size.width * 0.75,
+                        ),
+                        margin: const EdgeInsets.only(bottom: 8),
+                        padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
+                        decoration: BoxDecoration(
+                          color: mine
+                              ? AppColors.emerald
+                              : scheme.surfaceContainerHighest,
+                          borderRadius: BorderRadius.only(
+                            topLeft: const Radius.circular(16),
+                            topRight: const Radius.circular(16),
+                            bottomLeft: Radius.circular(mine ? 16 : 4),
+                            bottomRight: Radius.circular(mine ? 4 : 16),
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              message.text,
+                              style: TextStyle(
+                                color: mine ? Colors.white : scheme.onSurface,
+                                fontSize: 15,
+                                height: 1.3,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              time,
+                              style: TextStyle(
+                                color: mine
+                                    ? Colors.white70
+                                    : scheme.onSurfaceVariant,
+                                fontSize: 11,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                );
+              },
+            ),
+          ),
+          SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _controller,
+                      maxLength: 1000,
+                      minLines: 1,
+                      maxLines: 4,
+                      textCapitalization: TextCapitalization.sentences,
+                      decoration: const InputDecoration(
+                        hintText: 'Escreva uma mensagem...',
+                        counterText: '',
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.all(
+                            Radius.circular(24),
+                          ),
+                        ),
+                        contentPadding: EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 12,
+                        ),
+                      ),
+                      onSubmitted: (_) => _send(),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Material(
+                    color: AppColors.emerald,
+                    shape: const CircleBorder(),
+                    child: InkWell(
+                      customBorder: const CircleBorder(),
+                      onTap: _sending ? null : _send,
+                      child: Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: _sending
+                            ? const SizedBox(
+                                width: 22,
+                                height: 22,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Colors.white,
+                                ),
+                              )
+                            : const Icon(
+                                Icons.send,
+                                color: Colors.white,
+                                size: 22,
+                              ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
