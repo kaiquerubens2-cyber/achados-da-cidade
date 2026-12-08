@@ -17,6 +17,7 @@ import 'package:uuid/uuid.dart';
 import 'package:achados_da_cidade/models/item_model.dart';
 import 'package:achados_da_cidade/services/auth_service.dart';
 import 'package:achados_da_cidade/services/item_service.dart';
+import 'package:achados_da_cidade/theme.dart';
 
 /// Centro padrão do mapa: Atalaia-AL.
 const LatLng kAtalaia = LatLng(-9.5036, -36.0125);
@@ -156,7 +157,7 @@ class _ItemImage extends StatelessWidget {
           width: width,
           fit: BoxFit.cover,
           errorBuilder: (context, error, stack) =>
-              _photoPlaceholder(height, width),
+              _photoPlaceholder(context, height, width),
         );
       } catch (_) {
         // Base64 inválido: cai para as próximas opções.
@@ -170,7 +171,7 @@ class _ItemImage extends StatelessWidget {
         width: width,
         fit: BoxFit.cover,
         errorBuilder: (context, error, stack) =>
-            _photoPlaceholder(height, width),
+            _photoPlaceholder(context, height, width),
       );
     }
     final path = item.imagePath;
@@ -181,45 +182,373 @@ class _ItemImage extends StatelessWidget {
         width: width,
         fit: BoxFit.cover,
         errorBuilder: (context, error, stack) =>
-            _photoPlaceholder(height, width),
+            _photoPlaceholder(context, height, width),
       );
     }
-    return _photoPlaceholder(height, width);
+    return _photoPlaceholder(context, height, width);
   }
 }
 
-Widget _photoPlaceholder(double? height, double? width) {
+Widget _photoPlaceholder(BuildContext context, double? height, double? width) {
+  final scheme = Theme.of(context).colorScheme;
   return Container(
     height: height,
     width: width,
-    color: Colors.grey.shade200,
-    child: const Center(
-      child: Icon(Icons.image_not_supported_outlined, color: Colors.grey),
+    color: scheme.surfaceContainerHighest,
+    child: Center(
+      child: Icon(
+        Icons.image_not_supported_outlined,
+        color: scheme.onSurfaceVariant,
+      ),
     ),
   );
 }
 
-Widget typeChip(ItemModel item) {
+// ---------------------------------------------------------------------------
+// Componentes visuais compartilhados (identidade do app)
+// ---------------------------------------------------------------------------
+
+/// Selo de status em cápsula: verde (encontrado), coral (perdido)
+/// ou cinza (devolvido).
+Widget statusPill(ItemModel item) {
+  final Color background;
+  final IconData icon;
+  final String label;
   if (item.isReturned) {
-    return const Chip(
-      avatar: Icon(Icons.check_circle, size: 16, color: Colors.white),
-      label: Text('Devolvido'),
-      backgroundColor: Colors.grey,
-      labelStyle: TextStyle(color: Colors.white, fontSize: 12),
-      visualDensity: VisualDensity.compact,
+    background = AppColors.greyReturned;
+    icon = Icons.check_circle;
+    label = 'Devolvido';
+  } else if (item.isLost) {
+    background = AppColors.coral;
+    icon = Icons.search;
+    label = 'Perdido';
+  } else {
+    background = AppColors.found;
+    icon = Icons.volunteer_activism;
+    label = 'Encontrado';
+  }
+  return Container(
+    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+    decoration: BoxDecoration(
+      color: background,
+      borderRadius: BorderRadius.circular(999),
+    ),
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: 14, color: Colors.white),
+        const SizedBox(width: 5),
+        Text(
+          label,
+          style: const TextStyle(
+            color: Colors.white,
+            fontSize: 12,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+/// Selo neutro de categoria.
+Widget categoryPill(BuildContext context, String category) {
+  final scheme = Theme.of(context).colorScheme;
+  return Container(
+    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+    decoration: BoxDecoration(
+      color: scheme.surfaceContainerHighest,
+      borderRadius: BorderRadius.circular(999),
+    ),
+    child: Text(
+      category,
+      style: TextStyle(
+        color: scheme.onSurface,
+        fontSize: 12,
+        fontWeight: FontWeight.w600,
+      ),
+    ),
+  );
+}
+
+/// Tiles do mapa: CartoDB Voyager (visual mais limpo e carregamento
+/// mais confiável que o tile padrão do OpenStreetMap).
+TileLayer cartoTileLayer() {
+  return TileLayer(
+    urlTemplate:
+        'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
+    subdomains: const ['a', 'b', 'c', 'd'],
+    retinaMode: true,
+    userAgentPackageName: 'com.achados_dacidade',
+    maxZoom: 20,
+  );
+}
+
+/// Atribuição obrigatória dos tiles (OpenStreetMap + CARTO).
+Widget mapAttribution() {
+  return const RichAttributionWidget(
+    attributions: [
+      TextSourceAttribution(
+        '© OpenStreetMap contributors © CARTO',
+        prependCopyright: false,
+      ),
+    ],
+  );
+}
+
+/// Marcador do mapa: pin colorido dentro de um círculo branco com
+/// sombra, para destacar sobre qualquer fundo de mapa.
+Widget mapPin({
+  required Color color,
+  required IconData icon,
+  VoidCallback? onTap,
+}) {
+  final pin = Container(
+    width: 52,
+    height: 52,
+    decoration: BoxDecoration(
+      color: Colors.white,
+      shape: BoxShape.circle,
+      border: Border.all(color: color, width: 2.5),
+      boxShadow: [
+        BoxShadow(
+          color: Colors.black.withValues(alpha: 0.25),
+          blurRadius: 6,
+          offset: const Offset(0, 2),
+        ),
+      ],
+    ),
+    child: Icon(icon, color: color, size: 30),
+  );
+  if (onTap == null) return pin;
+  return GestureDetector(onTap: onTap, child: pin);
+}
+
+/// Marcador de um registro, com a cor do seu tipo/status.
+Marker itemMarker(ItemModel item, {VoidCallback? onTap}) {
+  final color = item.isReturned
+      ? AppColors.greyReturned
+      : (item.isLost ? AppColors.coral : AppColors.found);
+  return Marker(
+    point: LatLng(item.latitude, item.longitude),
+    width: 56,
+    height: 56,
+    child: mapPin(
+      color: color,
+      icon: item.isReturned ? Icons.check_circle : Icons.location_on,
+      onTap: onTap,
+    ),
+  );
+}
+
+/// Logo do app com cantos arredondados e sombra suave.
+Widget appLogo(double size) {
+  final radius = BorderRadius.circular(size * 0.22);
+  return Container(
+    decoration: BoxDecoration(
+      borderRadius: radius,
+      boxShadow: [
+        BoxShadow(
+          color: Colors.black.withValues(alpha: 0.25),
+          blurRadius: 18,
+          offset: const Offset(0, 8),
+        ),
+      ],
+    ),
+    child: ClipRRect(
+      borderRadius: radius,
+      child: Image.asset(
+        'assets/icons/app_icon.png',
+        width: size,
+        height: size,
+        fit: BoxFit.cover,
+        errorBuilder: (context, error, stack) => Container(
+          width: size,
+          height: size,
+          color: AppColors.navy,
+          child: Icon(
+            Icons.travel_explore,
+            color: AppColors.gold,
+            size: size * 0.5,
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+/// Botão flutuante estendido com o gradiente da marca.
+class GradientFab extends StatelessWidget {
+  final VoidCallback onPressed;
+  final String label;
+  final IconData icon;
+
+  const GradientFab({
+    super.key,
+    required this.onPressed,
+    required this.label,
+    this.icon = Icons.add,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.transparent,
+      child: Ink(
+        decoration: BoxDecoration(
+          gradient: AppColors.brandGradient,
+          borderRadius: BorderRadius.circular(18),
+          boxShadow: [
+            BoxShadow(
+              color: AppColors.navy.withValues(alpha: 0.35),
+              blurRadius: 14,
+              offset: const Offset(0, 6),
+            ),
+          ],
+        ),
+        child: InkWell(
+          onTap: onPressed,
+          borderRadius: BorderRadius.circular(18),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, color: Colors.white, size: 22),
+                const SizedBox(width: 8),
+                Text(
+                  label,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
-  final isLost = item.isLost;
-  return Chip(
-    avatar: Icon(
-      isLost ? Icons.search : Icons.volunteer_activism,
-      size: 16,
-      color: Colors.white,
+}
+
+/// Estado vazio amigável: ícone em círculo suave + título + explicação.
+Widget emptyState(
+  BuildContext context, {
+  required IconData icon,
+  required String title,
+  required String subtitle,
+}) {
+  final scheme = Theme.of(context).colorScheme;
+  final textTheme = Theme.of(context).textTheme;
+  return Center(
+    child: Padding(
+      padding: const EdgeInsets.all(28),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 88,
+            height: 88,
+            decoration: BoxDecoration(
+              color: scheme.surfaceContainerHighest,
+              shape: BoxShape.circle,
+            ),
+            child: Icon(icon, size: 40, color: scheme.primary),
+          ),
+          const SizedBox(height: 16),
+          Text(
+            title,
+            textAlign: TextAlign.center,
+            style: textTheme.titleMedium,
+          ),
+          const SizedBox(height: 6),
+          Text(
+            subtitle,
+            textAlign: TextAlign.center,
+            style: textTheme.bodyMedium
+                ?.copyWith(color: scheme.onSurfaceVariant),
+          ),
+        ],
+      ),
     ),
-    label: Text(isLost ? 'Perdido' : 'Encontrado'),
-    backgroundColor: isLost ? Colors.deepOrange : Colors.green,
-    labelStyle: const TextStyle(color: Colors.white, fontSize: 12),
-    visualDensity: VisualDensity.compact,
+  );
+}
+
+/// Card de registro usado na lista da Home e em Meus registros:
+/// foto grande à esquerda, título forte, categoria • bairro,
+/// selo de status e tempo decorrido.
+Widget itemCard(
+  BuildContext context,
+  ItemModel item, {
+  required VoidCallback onTap,
+  Widget? trailing,
+}) {
+  final scheme = Theme.of(context).colorScheme;
+  final textTheme = Theme.of(context).textTheme;
+  final subtitle = [
+    item.category,
+    if (item.neighborhood != null && item.neighborhood!.isNotEmpty)
+      item.neighborhood!,
+  ].join(' • ');
+
+  return Card(
+    child: InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(20),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(16),
+              child: itemPhoto(item, height: 76, width: 76),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    item.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: textTheme.titleMedium,
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    subtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: textTheme.bodySmall,
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      statusPill(item),
+                      const SizedBox(width: 8),
+                      Icon(
+                        Icons.schedule,
+                        size: 13,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                      const SizedBox(width: 3),
+                      Text(
+                        relativeDate(item.createdAt),
+                        style: textTheme.bodySmall,
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            if (trailing != null) trailing,
+          ],
+        ),
+      ),
+    ),
   );
 }
 
@@ -233,70 +562,163 @@ class WelcomeScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final auth = context.watch<AuthService>();
+    final goldButton = ElevatedButton.styleFrom(
+      backgroundColor: AppColors.gold,
+      foregroundColor: AppColors.navy,
+      minimumSize: const Size.fromHeight(54),
+      textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+    );
     return Scaffold(
-      body: Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              ClipRRect(
-                borderRadius: BorderRadius.circular(16),
-                child: Image.asset(
-                  'assets/icons/dreamflow_icon.jpg',
-                  height: 110,
-                  width: 110,
-                  fit: BoxFit.cover,
+      body: Container(
+        decoration: const BoxDecoration(gradient: AppColors.brandGradient),
+        child: SafeArea(
+          child: LayoutBuilder(
+            builder: (context, constraints) => SingleChildScrollView(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(minHeight: constraints.maxHeight),
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                  appLogo(132),
+                  const SizedBox(height: 24),
+                  const Text(
+                    'Achados da Cidade',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 30,
+                      fontWeight: FontWeight.w800,
+                      color: Colors.white,
+                      letterSpacing: -0.4,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  const Text(
+                    'Buscar • Encontrar • Aproveitar',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.goldBright,
+                      letterSpacing: 0.4,
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  const Text(
+                    'Perdeu algo em Atalaia? Achou algo na rua?\n'
+                    'Registre no mapa e ajude o item a voltar para o dono.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: Colors.white70,
+                      fontSize: 15,
+                      height: 1.45,
+                    ),
+                  ),
+                  const SizedBox(height: 22),
+                  const Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      _WelcomeFeature(icon: Icons.map_outlined, label: 'Mapa'),
+                      SizedBox(width: 8),
+                      _WelcomeFeature(
+                        icon: Icons.photo_camera_outlined,
+                        label: 'Foto',
+                      ),
+                      SizedBox(width: 8),
+                      _WelcomeFeature(
+                        icon: Icons.handshake_outlined,
+                        label: 'Devolução',
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 32),
+                  if (auth.isAuthenticated) ...[
+                    Text(
+                      'Olá, ${auth.displayName}!',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    ElevatedButton(
+                      style: goldButton,
+                      onPressed: () => context.go('/home'),
+                      child: const Text('Ir para o mapa'),
+                    ),
+                  ] else ...[
+                    ElevatedButton(
+                      style: goldButton,
+                      onPressed: () => context.go('/login'),
+                      child: const Text('Entrar'),
+                    ),
+                    const SizedBox(height: 12),
+                    OutlinedButton(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.white,
+                        minimumSize: const Size.fromHeight(54),
+                        side: const BorderSide(color: Colors.white, width: 1.6),
+                        textStyle: const TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      onPressed: () => context.go('/login?cadastro=1'),
+                      child: const Text('Criar conta'),
+                    ),
+                    const SizedBox(height: 8),
+                    TextButton(
+                      style: TextButton.styleFrom(
+                        foregroundColor: Colors.white70,
+                      ),
+                      onPressed: () => context.go('/home'),
+                      child: const Text('Continuar como visitante'),
+                    ),
+                  ],
+                    ],
+                  ),
                 ),
               ),
-              const SizedBox(height: 20),
-              const Text(
-                'Achados da Cidade',
-                style: TextStyle(fontSize: 26, fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 10),
-              const Text(
-                'Mapa colaborativo de itens perdidos e encontrados em Atalaia.\n'
-                'Perdeu algo? Achou algo? Registre aqui e ajude a devolver.',
-                textAlign: TextAlign.center,
-                style: TextStyle(color: Colors.grey),
-              ),
-              const SizedBox(height: 30),
-              if (auth.isAuthenticated) ...[
-                Text('Olá, ${auth.displayName}!'),
-                const SizedBox(height: 12),
-                ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    minimumSize: const Size.fromHeight(50),
-                  ),
-                  onPressed: () => context.go('/home'),
-                  child: const Text('Ir para o mapa'),
-                ),
-              ] else ...[
-                ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    minimumSize: const Size.fromHeight(50),
-                  ),
-                  onPressed: () => context.go('/login'),
-                  child: const Text('Entrar'),
-                ),
-                const SizedBox(height: 10),
-                OutlinedButton(
-                  style: OutlinedButton.styleFrom(
-                    minimumSize: const Size.fromHeight(50),
-                  ),
-                  onPressed: () => context.go('/login?cadastro=1'),
-                  child: const Text('Criar conta'),
-                ),
-                const SizedBox(height: 10),
-                TextButton(
-                  onPressed: () => context.go('/home'),
-                  child: const Text('Continuar como visitante'),
-                ),
-              ],
-            ],
+            ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// Mini recurso exibido na tela de boas-vindas (ícone + rótulo).
+class _WelcomeFeature extends StatelessWidget {
+  final IconData icon;
+  final String label;
+
+  const _WelcomeFeature({required this.icon, required this.label});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.16),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.35)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 16, color: Colors.white),
+          const SizedBox(width: 6),
+          Text(
+            label,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -389,19 +811,29 @@ class _LoginScreenState extends State<LoginScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              Center(child: appLogo(84)),
+              const SizedBox(height: 18),
+              Text(
+                _registerMode ? 'Crie sua conta' : 'Bem-vindo de volta',
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.headlineSmall,
+              ),
+              const SizedBox(height: 6),
               Text(
                 _registerMode
                     ? 'Crie sua conta para publicar registros.'
                     : 'Entre para publicar e gerenciar seus registros.',
-                style: const TextStyle(color: Colors.grey),
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
               ),
-              const SizedBox(height: 20),
+              const SizedBox(height: 24),
               if (_registerMode) ...[
                 TextFormField(
                   controller: _nameController,
                   decoration: const InputDecoration(
                     labelText: 'Seu nome',
-                    border: OutlineInputBorder(),
                     prefixIcon: Icon(Icons.person_outline),
                   ),
                   validator: (value) =>
@@ -416,7 +848,6 @@ class _LoginScreenState extends State<LoginScreen> {
                 keyboardType: TextInputType.emailAddress,
                 decoration: const InputDecoration(
                   labelText: 'E-mail',
-                  border: OutlineInputBorder(),
                   prefixIcon: Icon(Icons.email_outlined),
                 ),
                 validator: (value) {
@@ -433,7 +864,6 @@ class _LoginScreenState extends State<LoginScreen> {
                 obscureText: !_showPassword,
                 decoration: InputDecoration(
                   labelText: 'Senha',
-                  border: const OutlineInputBorder(),
                   prefixIcon: const Icon(Icons.lock_outline),
                   suffixIcon: IconButton(
                     icon: Icon(
@@ -459,7 +889,10 @@ class _LoginScreenState extends State<LoginScreen> {
                 const SizedBox(height: 14),
                 Text(
                   _error!,
-                  style: const TextStyle(color: Colors.red),
+                  style: TextStyle(
+                    color: Theme.of(context).colorScheme.error,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ],
               const SizedBox(height: 20),
@@ -602,7 +1035,30 @@ class _HomeScreenState extends State<HomeScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Achados da Cidade'),
+        backgroundColor: AppColors.navy,
+        foregroundColor: Colors.white,
+        title: const Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              'Achados da Cidade',
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: 19,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            Text(
+              'Perdidos e achados • Atalaia-AL',
+              style: TextStyle(
+                color: Colors.white70,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ),
         leading: IconButton(
           icon: const Icon(Icons.arrow_back),
           tooltip: 'Voltar',
@@ -630,23 +1086,48 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
       body: Column(
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
-            child: TextField(
-              onChanged: (value) => setState(() => _searchQuery = value),
-              decoration: InputDecoration(
-                hintText: 'Pesquisar por título, categoria ou bairro...',
-                prefixIcon: const Icon(Icons.search),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(10),
+          Container(
+            decoration: const BoxDecoration(
+              gradient: AppColors.headerGradient,
+              borderRadius: BorderRadius.vertical(bottom: Radius.circular(24)),
+            ),
+            padding: const EdgeInsets.fromLTRB(16, 6, 16, 20),
+            child: Container(
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(16),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.18),
+                    blurRadius: 12,
+                    offset: const Offset(0, 4),
+                  ),
+                ],
+              ),
+              child: TextField(
+                onChanged: (value) => setState(() => _searchQuery = value),
+                cursorColor: AppColors.navy,
+                style: const TextStyle(
+                  color: AppColors.navy,
+                  fontWeight: FontWeight.w600,
                 ),
-                contentPadding: const EdgeInsets.symmetric(horizontal: 16),
+                decoration: const InputDecoration(
+                  hintText: 'Pesquisar por título, categoria ou bairro...',
+                  hintStyle: TextStyle(color: Color(0xFF7C8DA6)),
+                  prefixIcon: Icon(Icons.search, color: AppColors.navy),
+                  border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
+                  filled: false,
+                  contentPadding:
+                      EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+                ),
               ),
             ),
           ),
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
             child: Row(
               children: [
                 _filterChip('Todos', _Filter.todos),
@@ -671,10 +1152,9 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ],
       ),
-      floatingActionButton: FloatingActionButton.extended(
+      floatingActionButton: GradientFab(
         onPressed: _openAdd,
-        icon: const Icon(Icons.add),
-        label: const Text('Novo registro'),
+        label: 'Novo registro',
       ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _tab,
@@ -696,30 +1176,55 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _filterChip(String label, _Filter filter) {
+    final scheme = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final selected = _filter == filter;
+    final selectedColor = isDark ? AppColors.gold : AppColors.navy;
+    final labelColor = selected
+        ? (isDark ? AppColors.navy : Colors.white)
+        : scheme.onSurface;
     return Padding(
       padding: const EdgeInsets.only(right: 8),
-      child: ChoiceChip(
-        label: Text(label),
-        selected: selected,
-        onSelected: (_) => setState(() => _filter = filter),
+      child: GestureDetector(
+        onTap: () => setState(() => _filter = filter),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
+          decoration: BoxDecoration(
+            color: selected ? selectedColor : scheme.surfaceContainerHighest,
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(
+              color: selected ? selectedColor : scheme.outlineVariant,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (selected) ...[
+                Icon(Icons.check, size: 15, color: labelColor),
+                const SizedBox(width: 4),
+              ],
+              Text(
+                label,
+                style: TextStyle(
+                  color: labelColor,
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
 
   Widget _errorView(String message) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            const Icon(Icons.cloud_off, size: 48, color: Colors.grey),
-            const SizedBox(height: 12),
-            Text(message, textAlign: TextAlign.center),
-          ],
-        ),
-      ),
+    return emptyState(
+      context,
+      icon: Icons.cloud_off,
+      title: 'Algo deu errado',
+      subtitle: message,
     );
   }
 
@@ -727,80 +1232,100 @@ class _HomeScreenState extends State<HomeScreen> {
     if (!_locationReady) {
       return const Center(child: CircularProgressIndicator());
     }
-    final markers = items.map((item) {
-      final color = item.isReturned
-          ? Colors.grey
-          : (item.isLost ? Colors.deepOrange : Colors.green);
-      return Marker(
-        point: LatLng(item.latitude, item.longitude),
-        width: 44,
-        height: 44,
-        child: GestureDetector(
-          onTap: () => context.push('/item/${item.id}'),
-          child: Icon(
-            item.isReturned ? Icons.check_circle : Icons.location_on,
-            color: color,
-            size: 40,
+    final markers = items
+        .map((item) => itemMarker(
+              item,
+              onTap: () => context.push('/item/${item.id}'),
+            ))
+        .toList();
+
+    return Stack(
+      children: [
+        FlutterMap(
+          options: MapOptions(
+            initialCenter: _center,
+            initialZoom: 14,
+          ),
+          children: [
+            cartoTileLayer(),
+            MarkerLayer(markers: markers),
+            mapAttribution(),
+          ],
+        ),
+        Positioned(
+          top: 12,
+          left: 12,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: 0.94),
+              borderRadius: BorderRadius.circular(999),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.15),
+                  blurRadius: 8,
+                  offset: const Offset(0, 2),
+                ),
+              ],
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(
+                  Icons.location_on,
+                  size: 16,
+                  color: AppColors.navy,
+                ),
+                const SizedBox(width: 5),
+                Text(
+                  items.length == 1
+                      ? '1 registro'
+                      : '${items.length} registros',
+                  style: const TextStyle(
+                    color: AppColors.navy,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
-      );
-    }).toList();
-
-    return FlutterMap(
-      options: MapOptions(
-        initialCenter: _center,
-        initialZoom: 14,
-      ),
-      children: [
-        TileLayer(
-          urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-          userAgentPackageName: 'com.achados_dacidade',
-          maxZoom: 19,
-        ),
-        MarkerLayer(markers: markers),
       ],
     );
   }
 
   Widget _buildList(List<ItemModel> items) {
     if (items.isEmpty) {
-      return const Center(
-        child: Padding(
-          padding: EdgeInsets.all(24),
-          child: Text(
-            'Nenhum registro encontrado.\n'
-            'Toque em "Novo registro" para publicar o primeiro.',
-            textAlign: TextAlign.center,
-          ),
-        ),
+      if (_searchQuery.trim().isNotEmpty) {
+        return emptyState(
+          context,
+          icon: Icons.search_off,
+          title: 'Nada encontrado por aqui',
+          subtitle:
+              'Nenhum registro combina com "${_searchQuery.trim()}".\n'
+              'Tente outra palavra ou limpe os filtros.',
+        );
+      }
+      return emptyState(
+        context,
+        icon: Icons.map_outlined,
+        title: 'O mapa ainda está vazio',
+        subtitle:
+            'Nenhum registro por aqui ainda.\n'
+            'Toque em "Novo registro" para publicar o primeiro achado de Atalaia.',
       );
     }
-    return ListView.builder(
-      padding: const EdgeInsets.fromLTRB(12, 4, 12, 90),
+    return ListView.separated(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 96),
       itemCount: items.length,
+      separatorBuilder: (context, index) => const SizedBox(height: 12),
       itemBuilder: (context, index) {
         final item = items[index];
-        return Card(
-          child: ListTile(
-            leading: ClipRRect(
-              borderRadius: BorderRadius.circular(8),
-              child: itemPhoto(item, height: 56, width: 56),
-            ),
-            title: Text(
-              item.title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-            subtitle: Text(
-              '${item.category}'
-              '${item.neighborhood != null && item.neighborhood!.isNotEmpty ? ' • ${item.neighborhood}' : ''}'
-              ' • ${relativeDate(item.createdAt)}',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-            trailing: typeChip(item),
-            onTap: () => context.push('/item/${item.id}'),
-          ),
+        return itemCard(
+          context,
+          item,
+          onTap: () => context.push('/item/${item.id}'),
         );
       },
     );
@@ -972,27 +1497,29 @@ class _AddItemScreenState extends State<AddItemScreen> {
         child: ListView(
           padding: const EdgeInsets.all(20),
           children: [
-            const Text(
+            Text(
               'O que aconteceu?',
-              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+              style: Theme.of(context).textTheme.titleMedium,
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 10),
             Row(
               children: [
                 Expanded(
                   child: _typeCard(
                     label: 'Achei algo',
                     icon: Icons.volunteer_activism,
+                    color: AppColors.found,
                     selected: _type == ItemModel.typeEncontrado,
                     onTap: () =>
                         setState(() => _type = ItemModel.typeEncontrado),
                   ),
                 ),
-                const SizedBox(width: 10),
+                const SizedBox(width: 12),
                 Expanded(
                   child: _typeCard(
                     label: 'Perdi algo',
                     icon: Icons.search,
+                    color: AppColors.coral,
                     selected: _type == ItemModel.typePerdido,
                     onTap: () =>
                         setState(() => _type = ItemModel.typePerdido),
@@ -1005,7 +1532,7 @@ class _AddItemScreenState extends State<AddItemScreen> {
               controller: _titleController,
               decoration: const InputDecoration(
                 labelText: 'Título (ex.: Carteira preta, Chave com chaveiro azul)',
-                border: OutlineInputBorder(),
+                prefixIcon: Icon(Icons.title_outlined),
               ),
               validator: (value) => value == null || value.trim().isEmpty
                   ? 'Informe um título'
@@ -1018,7 +1545,7 @@ class _AddItemScreenState extends State<AddItemScreen> {
                 labelText: 'Descrição',
                 hintText: 'Conte onde e como foi, sem revelar detalhes '
                     'que só o dono sabe.',
-                border: OutlineInputBorder(),
+                prefixIcon: Icon(Icons.notes_outlined),
               ),
               maxLines: 3,
             ),
@@ -1027,7 +1554,7 @@ class _AddItemScreenState extends State<AddItemScreen> {
               value: _category,
               decoration: const InputDecoration(
                 labelText: 'Categoria',
-                border: OutlineInputBorder(),
+                prefixIcon: Icon(Icons.category_outlined),
               ),
               items: ItemModel.categories
                   .map((c) => DropdownMenuItem(value: c, child: Text(c)))
@@ -1041,43 +1568,78 @@ class _AddItemScreenState extends State<AddItemScreen> {
               controller: _neighborhoodController,
               decoration: const InputDecoration(
                 labelText: 'Bairro ou ponto de referência (opcional)',
-                border: OutlineInputBorder(),
+                prefixIcon: Icon(Icons.place_outlined),
               ),
             ),
             const SizedBox(height: 18),
-            const Text(
+            Text(
               'Foto do item',
-              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+              style: Theme.of(context).textTheme.titleMedium,
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 10),
             Center(
               child: _selectedImage != null
-                  ? ClipRRect(
-                      borderRadius: BorderRadius.circular(10),
-                      child: Image.file(
-                        _selectedImage!,
-                        height: 140,
-                        width: 140,
-                        fit: BoxFit.cover,
-                      ),
+                  ? Stack(
+                      children: [
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(20),
+                          child: Image.file(
+                            _selectedImage!,
+                            height: 160,
+                            width: 160,
+                            fit: BoxFit.cover,
+                          ),
+                        ),
+                        Positioned(
+                          top: 6,
+                          right: 6,
+                          child: Material(
+                            color: Colors.black.withValues(alpha: 0.55),
+                            shape: const CircleBorder(),
+                            child: IconButton(
+                              icon: const Icon(
+                                Icons.close,
+                                color: Colors.white,
+                                size: 18,
+                              ),
+                              tooltip: 'Remover foto',
+                              onPressed: () =>
+                                  setState(() => _selectedImage = null),
+                            ),
+                          ),
+                        ),
+                      ],
                     )
                   : Container(
-                      height: 140,
-                      width: 140,
+                      height: 160,
+                      width: 160,
                       decoration: BoxDecoration(
-                        color: Colors.grey.shade200,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: Colors.grey.shade400),
+                        color:
+                            Theme.of(context).colorScheme.surfaceContainerHighest,
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(
+                          color: Theme.of(context).colorScheme.outlineVariant,
+                        ),
                       ),
-                      child: const Column(
+                      child: Column(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          Icon(Icons.photo_camera_outlined,
-                              size: 32, color: Colors.grey),
-                          SizedBox(height: 4),
-                          Text('Sem foto',
-                              style:
-                                  TextStyle(color: Colors.grey, fontSize: 12)),
+                          Icon(
+                            Icons.photo_camera_outlined,
+                            size: 36,
+                            color: Theme.of(context).colorScheme.primary,
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            'Sem foto',
+                            style: TextStyle(
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .onSurfaceVariant,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
                         ],
                       ),
                     ),
@@ -1100,24 +1662,29 @@ class _AddItemScreenState extends State<AddItemScreen> {
               ],
             ),
             const SizedBox(height: 18),
-            const Text(
+            Text(
               'Local no mapa',
-              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+              style: Theme.of(context).textTheme.titleMedium,
             ),
             const SizedBox(height: 4),
-            const Text(
+            Text(
               'Toque no mapa para marcar o local exato.',
-              style: TextStyle(color: Colors.grey, fontSize: 13),
+              style: TextStyle(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+                fontSize: 13,
+              ),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 10),
             Container(
               height: 220,
               decoration: BoxDecoration(
-                border: Border.all(color: Colors.grey),
-                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: Theme.of(context).colorScheme.outlineVariant,
+                ),
+                borderRadius: BorderRadius.circular(20),
               ),
               child: ClipRRect(
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: BorderRadius.circular(20),
                 child: _gettingLocation
                     ? const Center(child: CircularProgressIndicator())
                     : FlutterMap(
@@ -1129,26 +1696,21 @@ class _AddItemScreenState extends State<AddItemScreen> {
                           },
                         ),
                         children: [
-                          TileLayer(
-                            urlTemplate:
-                                'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                            userAgentPackageName: 'com.achados_dacidade',
-                            maxZoom: 19,
-                          ),
+                          cartoTileLayer(),
                           MarkerLayer(
                             markers: [
                               Marker(
                                 point: _selectedLocation,
-                                width: 50,
-                                height: 50,
-                                child: const Icon(
-                                  Icons.location_on,
-                                  color: Colors.red,
-                                  size: 45,
+                                width: 56,
+                                height: 56,
+                                child: mapPin(
+                                  color: AppColors.navy,
+                                  icon: Icons.location_on,
                                 ),
                               ),
                             ],
                           ),
+                          mapAttribution(),
                         ],
                       ),
               ),
@@ -1171,7 +1733,7 @@ class _AddItemScreenState extends State<AddItemScreen> {
                 labelText: 'Detalhe secreto (opcional)',
                 hintText: 'Algo que só o dono sabe. Não aparece '
                     'publicamente: serve para confirmar a posse.',
-                border: OutlineInputBorder(),
+                prefixIcon: Icon(Icons.lock_outline),
               ),
               maxLines: 2,
             ),
@@ -1182,7 +1744,7 @@ class _AddItemScreenState extends State<AddItemScreen> {
               decoration: const InputDecoration(
                 labelText: 'Seu WhatsApp (com DDD)',
                 hintText: 'Ex.: 82 99999-9999',
-                border: OutlineInputBorder(),
+                prefixIcon: Icon(Icons.chat_outlined),
               ),
               validator: (value) {
                 final digits = onlyDigits(value ?? '');
@@ -1193,16 +1755,16 @@ class _AddItemScreenState extends State<AddItemScreen> {
               },
             ),
             const SizedBox(height: 6),
-            const Text(
+            Text(
               'Seu número só aparece para quem comprovar ser o dono '
               '(ou para você, se alguém achar seu item).',
-              style: TextStyle(color: Colors.grey, fontSize: 12),
+              style: TextStyle(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+                fontSize: 12,
+              ),
             ),
             const SizedBox(height: 20),
             ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                minimumSize: const Size.fromHeight(50),
-              ),
               onPressed: _saving ? null : _saveItem,
               child: _saving
                   ? const SizedBox(
@@ -1221,32 +1783,53 @@ class _AddItemScreenState extends State<AddItemScreen> {
   Widget _typeCard({
     required String label,
     required IconData icon,
+    required Color color,
     required bool selected,
     required VoidCallback onTap,
   }) {
-    final colorScheme = Theme.of(context).colorScheme;
+    final scheme = Theme.of(context).colorScheme;
     return GestureDetector(
       onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 14),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        padding: const EdgeInsets.symmetric(vertical: 18),
         decoration: BoxDecoration(
-          color: selected
-              ? colorScheme.primaryContainer
-              : colorScheme.surfaceContainerHighest,
-          borderRadius: BorderRadius.circular(10),
+          color: selected ? color : scheme.surfaceContainerHighest,
+          borderRadius: BorderRadius.circular(20),
           border: Border.all(
-            color: selected ? colorScheme.primary : Colors.transparent,
-            width: 2,
+            color: selected ? color : scheme.outlineVariant,
+            width: 1.6,
           ),
+          boxShadow: selected
+              ? [
+                  BoxShadow(
+                    color: color.withValues(alpha: 0.35),
+                    blurRadius: 12,
+                    offset: const Offset(0, 4),
+                  ),
+                ]
+              : null,
         ),
         child: Column(
           children: [
-            Icon(icon, color: selected ? colorScheme.primary : null),
-            const SizedBox(height: 6),
+            Icon(icon, size: 30, color: selected ? Colors.white : color),
+            const SizedBox(height: 8),
             Text(
               label,
               style: TextStyle(
-                fontWeight: selected ? FontWeight.bold : FontWeight.normal,
+                fontSize: 15,
+                fontWeight: FontWeight.w800,
+                color: selected ? Colors.white : scheme.onSurface,
+              ),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              selected ? 'Selecionado' : 'Toque para escolher',
+              style: TextStyle(
+                fontSize: 11,
+                color: selected
+                    ? Colors.white.withValues(alpha: 0.85)
+                    : scheme.onSurfaceVariant,
               ),
             ),
           ],
@@ -1298,7 +1881,7 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
               controller: controller,
               decoration: const InputDecoration(
                 labelText: 'Detalhe do item',
-                border: OutlineInputBorder(),
+                prefixIcon: Icon(Icons.lock_outline),
               ),
               maxLines: 2,
             ),
@@ -1363,7 +1946,10 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
             child: const Text('Cancelar'),
           ),
           ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFDC2626),
+              foregroundColor: Colors.white,
+            ),
             onPressed: () => Navigator.pop(dialogContext, true),
             child: const Text('Excluir'),
           ),
@@ -1401,14 +1987,11 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
         ),
       ),
       body: item == null
-          ? const Center(
-              child: Padding(
-                padding: EdgeInsets.all(24),
-                child: Text(
-                  'Registro não encontrado. Ele pode ter sido excluído.',
-                  textAlign: TextAlign.center,
-                ),
-              ),
+          ? emptyState(
+              context,
+              icon: Icons.search_off,
+              title: 'Registro não encontrado',
+              subtitle: 'Ele pode ter sido excluído pelo autor.',
             )
           : _buildBody(context, item, auth),
     );
@@ -1418,10 +2001,28 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
     final isAuthor = auth.isAuthenticated && auth.uid == item.authorId;
     final point = LatLng(item.latitude, item.longitude);
 
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+
+    Widget metaItem(IconData icon, String text) {
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 15, color: scheme.onSurfaceVariant),
+          const SizedBox(width: 4),
+          Text(text, style: textTheme.bodySmall),
+        ],
+      );
+    }
+
     return ListView(
       padding: const EdgeInsets.only(bottom: 24),
       children: [
-        itemPhoto(item, height: 240, width: double.infinity),
+        ClipRRect(
+          borderRadius:
+              const BorderRadius.vertical(bottom: Radius.circular(28)),
+          child: itemPhoto(item, height: 260, width: double.infinity),
+        ),
         Padding(
           padding: const EdgeInsets.all(20),
           child: Column(
@@ -1429,74 +2030,63 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
             children: [
               Row(
                 children: [
-                  typeChip(item),
+                  statusPill(item),
                   const SizedBox(width: 8),
-                  Chip(
-                    label: Text(item.category),
-                    visualDensity: VisualDensity.compact,
-                  ),
+                  categoryPill(context, item.category),
                 ],
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 14),
               Text(
                 item.title,
-                style: const TextStyle(
-                  fontSize: 22,
-                  fontWeight: FontWeight.bold,
-                ),
+                style: textTheme.headlineSmall,
               ),
-              const SizedBox(height: 6),
-              Text(
-                '${relativeDate(item.createdAt)}'
-                '${item.neighborhood != null && item.neighborhood!.isNotEmpty ? ' • ${item.neighborhood}' : ''}'
-                ' • por ${item.authorName}',
-                style: const TextStyle(color: Colors.grey),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 14,
+                runSpacing: 6,
+                children: [
+                  metaItem(Icons.schedule, relativeDate(item.createdAt)),
+                  if (item.neighborhood != null &&
+                      item.neighborhood!.isNotEmpty)
+                    metaItem(Icons.place_outlined, item.neighborhood!),
+                  metaItem(Icons.person_outline, 'por ${item.authorName}'),
+                ],
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 14),
               if (item.description.isNotEmpty) ...[
-                Text(item.description),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: scheme.surfaceContainerHighest,
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  child: Text(
+                    item.description,
+                    style: textTheme.bodyMedium,
+                  ),
+                ),
                 const SizedBox(height: 16),
               ],
               Container(
-                height: 180,
+                height: 190,
                 decoration: BoxDecoration(
-                  border: Border.all(color: Colors.grey.shade300),
-                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: scheme.outlineVariant),
+                  borderRadius: BorderRadius.circular(20),
                 ),
                 child: ClipRRect(
-                  borderRadius: BorderRadius.circular(10),
+                  borderRadius: BorderRadius.circular(20),
                   child: FlutterMap(
                     options: MapOptions(
                       initialCenter: point,
                       initialZoom: 15,
                     ),
                     children: [
-                      TileLayer(
-                        urlTemplate:
-                            'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                        userAgentPackageName: 'com.achados_dacidade',
-                        maxZoom: 19,
-                      ),
+                      cartoTileLayer(),
                       MarkerLayer(
-                        markers: [
-                          Marker(
-                            point: point,
-                            width: 44,
-                            height: 44,
-                            child: Icon(
-                              item.isReturned
-                                  ? Icons.check_circle
-                                  : Icons.location_on,
-                              color: item.isReturned
-                                  ? Colors.grey
-                                  : (item.isLost
-                                      ? Colors.deepOrange
-                                      : Colors.green),
-                              size: 40,
-                            ),
-                          ),
-                        ],
+                        markers: [itemMarker(item)],
                       ),
+                      mapAttribution(),
                     ],
                   ),
                 ),
@@ -1508,7 +2098,7 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
                   padding: const EdgeInsets.all(14),
                   decoration: BoxDecoration(
                     color: Colors.green.shade50,
-                    borderRadius: BorderRadius.circular(10),
+                    borderRadius: BorderRadius.circular(16),
                     border: Border.all(color: Colors.green.shade200),
                   ),
                   child: const Text(
@@ -1524,8 +2114,8 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
                 if (item.isOpen)
                   ElevatedButton.icon(
                     style: ElevatedButton.styleFrom(
-                      minimumSize: const Size.fromHeight(48),
-                      backgroundColor: Colors.green,
+                      minimumSize: const Size.fromHeight(52),
+                      backgroundColor: AppColors.found,
                       foregroundColor: Colors.white,
                     ),
                     onPressed: _working
@@ -1538,7 +2128,7 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
                 else
                   OutlinedButton.icon(
                     style: OutlinedButton.styleFrom(
-                      minimumSize: const Size.fromHeight(48),
+                      minimumSize: const Size.fromHeight(52),
                     ),
                     onPressed: _working
                         ? null
@@ -1550,8 +2140,12 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
                 const SizedBox(height: 10),
                 OutlinedButton.icon(
                   style: OutlinedButton.styleFrom(
-                    minimumSize: const Size.fromHeight(48),
-                    foregroundColor: Colors.red,
+                    minimumSize: const Size.fromHeight(52),
+                    foregroundColor: Theme.of(context).colorScheme.error,
+                    side: BorderSide(
+                      color: Theme.of(context).colorScheme.error,
+                      width: 1.4,
+                    ),
                   ),
                   onPressed: _working ? null : () => _deleteItem(item),
                   icon: const Icon(Icons.delete_outline),
@@ -1559,9 +2153,15 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
                 ),
               ] else if (item.isOpen) ...[
                 if (!_contactRevealed)
-                  ElevatedButton.icon(
-                    style: ElevatedButton.styleFrom(
-                      minimumSize: const Size.fromHeight(50),
+                  FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: AppColors.gold,
+                      foregroundColor: AppColors.navy,
+                      minimumSize: const Size.fromHeight(54),
+                      textStyle: const TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w800,
+                      ),
                     ),
                     onPressed: () => _startClaim(item),
                     icon: Icon(
@@ -1617,7 +2217,7 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: Colors.green.shade50,
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(16),
         border: Border.all(color: Colors.green.shade200),
       ),
       child: Column(
@@ -1683,7 +2283,7 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
           const Text(
             'Combine a entrega em um local público e movimentado '
             '(praça, comércio ou escola), de preferência durante o dia.',
-            style: TextStyle(color: Colors.grey),
+            style: TextStyle(color: bodyColor),
           ),
         ],
       ),
@@ -1712,7 +2312,10 @@ class MyItemsScreen extends StatelessWidget {
             child: const Text('Cancelar'),
           ),
           ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFDC2626),
+              foregroundColor: Colors.white,
+            ),
             onPressed: () => Navigator.pop(dialogContext, true),
             child: const Text('Excluir'),
           ),
@@ -1748,11 +2351,15 @@ class MyItemsScreen extends StatelessWidget {
                 child: Column(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    const Text(
-                      'Entre na sua conta para ver seus registros.',
-                      textAlign: TextAlign.center,
+                    emptyState(
+                      context,
+                      icon: Icons.person_outline,
+                      title: 'Entre na sua conta',
+                      subtitle:
+                          'Entre na sua conta para ver e gerenciar '
+                          'seus registros.',
                     ),
-                    const SizedBox(height: 16),
+                    const SizedBox(height: 8),
                     ElevatedButton(
                       onPressed: () => context.go('/login'),
                       child: const Text('Entrar'),
@@ -1771,11 +2378,15 @@ class MyItemsScreen extends StatelessWidget {
                       child: Column(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          const Text(
-                            'Você ainda não publicou nenhum registro.',
-                            textAlign: TextAlign.center,
+                          emptyState(
+                            context,
+                            icon: Icons.inbox_outlined,
+                            title: 'Nenhum registro seu ainda',
+                            subtitle:
+                                'Você ainda não publicou nenhum registro.\n'
+                                'Perdeu ou achou algo? Conte para a cidade!',
                           ),
-                          const SizedBox(height: 16),
+                          const SizedBox(height: 8),
                           ElevatedButton.icon(
                             onPressed: () => context.push('/add'),
                             icon: const Icon(Icons.add),
@@ -1786,57 +2397,45 @@ class MyItemsScreen extends StatelessWidget {
                     ),
                   );
                 }
-                return ListView.builder(
-                  padding: const EdgeInsets.all(12),
+                return ListView.separated(
+                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 96),
                   itemCount: mine.length,
+                  separatorBuilder: (context, index) =>
+                      const SizedBox(height: 12),
                   itemBuilder: (context, index) {
                     final item = mine[index];
-                    return Card(
-                      child: ListTile(
-                        leading: ClipRRect(
-                          borderRadius: BorderRadius.circular(8),
-                          child: itemPhoto(item, height: 56, width: 56),
-                        ),
-                        title: Text(
-                          item.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        subtitle: Text(
-                          '${item.category} • ${relativeDate(item.createdAt)}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        trailing: PopupMenuButton<String>(
-                          onSelected: (action) async {
-                            if (action == 'devolvido') {
-                              await itemService.updateStatus(
-                                  item.id, ItemModel.statusDevolvido);
-                            } else if (action == 'reabrir') {
-                              await itemService.updateStatus(
-                                  item.id, ItemModel.statusAberto);
-                            } else if (action == 'excluir') {
-                              await _confirmDelete(context, item);
-                            }
-                          },
-                          itemBuilder: (context) => [
-                            if (item.isOpen)
-                              const PopupMenuItem(
-                                value: 'devolvido',
-                                child: Text('Marcar como devolvido'),
-                              )
-                            else
-                              const PopupMenuItem(
-                                value: 'reabrir',
-                                child: Text('Reabrir registro'),
-                              ),
+                    return itemCard(
+                      context,
+                      item,
+                      onTap: () => context.push('/item/${item.id}'),
+                      trailing: PopupMenuButton<String>(
+                        onSelected: (action) async {
+                          if (action == 'devolvido') {
+                            await itemService.updateStatus(
+                                item.id, ItemModel.statusDevolvido);
+                          } else if (action == 'reabrir') {
+                            await itemService.updateStatus(
+                                item.id, ItemModel.statusAberto);
+                          } else if (action == 'excluir') {
+                            await _confirmDelete(context, item);
+                          }
+                        },
+                        itemBuilder: (context) => [
+                          if (item.isOpen)
                             const PopupMenuItem(
-                              value: 'excluir',
-                              child: Text('Excluir'),
+                              value: 'devolvido',
+                              child: Text('Marcar como devolvido'),
+                            )
+                          else
+                            const PopupMenuItem(
+                              value: 'reabrir',
+                              child: Text('Reabrir registro'),
                             ),
-                          ],
-                        ),
-                        onTap: () => context.push('/item/${item.id}'),
+                          const PopupMenuItem(
+                            value: 'excluir',
+                            child: Text('Excluir'),
+                          ),
+                        ],
                       ),
                     );
                   },
@@ -1844,10 +2443,9 @@ class MyItemsScreen extends StatelessWidget {
               },
             ),
       floatingActionButton: auth.isAuthenticated
-          ? FloatingActionButton.extended(
+          ? GradientFab(
               onPressed: () => context.push('/add'),
-              icon: const Icon(Icons.add),
-              label: const Text('Novo registro'),
+              label: 'Novo registro',
             )
           : null,
     );
