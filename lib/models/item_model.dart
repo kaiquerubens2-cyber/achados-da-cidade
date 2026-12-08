@@ -47,6 +47,10 @@ class ItemModel {
   /// Bairro ou ponto de referência (opcional).
   final String? neighborhood;
 
+  /// Gratificação oferecida pela devolução (opcional).
+  /// Texto livre, ex.: "R$ 50". Vazio = sem gratificação.
+  final String reward;
+
   const ItemModel({
     required this.id,
     required this.title,
@@ -65,6 +69,7 @@ class ItemModel {
     this.imagePath,
     this.proofHint,
     this.neighborhood,
+    this.reward = '',
   });
 
   static const String typePerdido = 'perdido';
@@ -87,6 +92,9 @@ class ItemModel {
   bool get isReturned => status == statusDevolvido;
   bool get isOpen => status == statusAberto;
 
+  /// Verdadeiro quando o registro oferece gratificação pela devolução.
+  bool get hasReward => reward.trim().isNotEmpty;
+
   ItemModel copyWith({
     String? title,
     String? description,
@@ -104,6 +112,7 @@ class ItemModel {
     String? contactPhone,
     String? proofHint,
     String? neighborhood,
+    String? reward,
   }) {
     return ItemModel(
       id: id,
@@ -123,6 +132,7 @@ class ItemModel {
       contactPhone: contactPhone ?? this.contactPhone,
       proofHint: proofHint ?? this.proofHint,
       neighborhood: neighborhood ?? this.neighborhood,
+      reward: reward ?? this.reward,
     );
   }
 
@@ -144,6 +154,7 @@ class ItemModel {
       'contactPhone': contactPhone,
       'proofHint': proofHint,
       'neighborhood': neighborhood,
+      'reward': reward,
     };
   }
 
@@ -168,6 +179,7 @@ class ItemModel {
       contactPhone: (map['contactPhone'] as String?) ?? '',
       proofHint: map['proofHint'] as String?,
       neighborhood: map['neighborhood'] as String?,
+      reward: (map['reward'] as String?) ?? '',
     );
   }
 
