@@ -9,10 +9,8 @@ rules_version = '2';
 // - Coordenadas públicas arredondadas para a grade de 0,0025° (~250 m),
 //   validadas aqui nas regras.
 // - Reivindicações (claims) com no máximo 3 tentativas, validadas aqui.
-// - NOTA DE TRANSIÇÃO (Fase 0): a criação de chat ainda não exige
-//   reivindicação aprovada (exige apenas que o autor do item seja um
-//   dos participantes). A exigência da reivindicação aprovada entra
-//   na Fase 2, junto com a v3.0, para não interromper o chat atual.
+// - Fase 2 (v3.0 aprovada em teste): a criação de chat exige
+//   reivindicação aprovada entre os participantes.
 
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -184,8 +182,13 @@ service cloud.firestore {
         && (resource == null || isParticipant());
       allow list: if isParticipant();
 
-      // Fase 0: o autor do item precisa ser um dos participantes.
-      // Fase 2 (com a v3.0): exigir também reivindicação aprovada.
+      function hasApprovedClaim(itemId, uid) {
+        return exists(/databases/$(database)/documents/items/$(itemId)/claims/$(uid))
+          && get(/databases/$(database)/documents/items/$(itemId)/claims/$(uid)).data.status == 'aprovada';
+      }
+
+      // O autor do item precisa ser um dos participantes e o outro
+      // participante precisa ter uma reivindicação aprovada.
       allow create: if isSignedIn()
         && request.resource.data.keys().hasOnly([
             'itemId', 'itemTitle', 'itemType', 'participants',
@@ -197,6 +200,8 @@ service cloud.firestore {
         && request.resource.data.itemId is string
         && get(/databases/$(database)/documents/items/$(request.resource.data.itemId)).data.authorId
             in request.resource.data.participants
+        && (hasApprovedClaim(request.resource.data.itemId, request.resource.data.participants[0])
+            || hasApprovedClaim(request.resource.data.itemId, request.resource.data.participants[1]))
         && request.resource.data.createdAt == request.time;
 
       // Só o resumo da conversa pode mudar; participantes, item
