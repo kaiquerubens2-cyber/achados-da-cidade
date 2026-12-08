@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:workmanager/workmanager.dart';
 
 import '../models/item_model.dart';
+import 'match_service.dart';
 
 /// Notificações de itens novos publicados no mapa.
 ///
@@ -23,6 +24,8 @@ import '../models/item_model.dart';
 /// - 'notif_types' ('todos' | 'perdidos' | 'encontrados', padrão 'todos').
 /// - 'last_notified_at' (ISO 8601): createdAt mais recente já processado.
 /// - 'notif_permission_asked' (bool): permissão já foi solicitada.
+/// - 'notified_match_pairs' (lista de "<meuId>:<outroId>"): pares de
+///   match já avisados, para não repetir a notificação.
 class NotificationService {
   NotificationService._();
 
@@ -38,6 +41,7 @@ class NotificationService {
   static const String _keyTypes = 'notif_types';
   static const String _keyLastNotifiedAt = 'last_notified_at';
   static const String _keyPermissionAsked = 'notif_permission_asked';
+  static const String _keyNotifiedMatchPairs = 'notified_match_pairs';
 
   static const String typesTodos = 'todos';
   static const String typesPerdidos = 'perdidos';
@@ -243,7 +247,7 @@ class NotificationService {
       final snapshot = await FirebaseFirestore.instance
           .collection('items')
           .orderBy('createdAt', descending: true)
-          .limit(20)
+          .limit(50)
           .get();
 
       final items = snapshot.docs
@@ -252,7 +256,12 @@ class NotificationService {
 
       final newer =
           items.where((item) => item.createdAt.isAfter(lastNotified)).toList();
-      if (newer.isEmpty) return;
+      if (newer.isEmpty) {
+        // Mesmo sem item novo, pode ter surgido um match entre um
+        // item meu antigo e um item que já estava no mapa.
+        await _notifyMatches(prefs, items);
+        return;
+      }
 
       // Marca tudo o que foi visto como processado, mesmo o que o
       // filtro do usuário não vai notificar — assim nada se repete.
@@ -276,7 +285,10 @@ class NotificationService {
       }).toList()
         ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
 
-      if (toNotify.isEmpty) return;
+      if (toNotify.isEmpty) {
+        await _notifyMatches(prefs, items);
+        return;
+      }
 
       await _ensurePluginInitialized();
 
@@ -316,8 +328,101 @@ class NotificationService {
           payload: '',
         );
       }
+
+      // Depois dos avisos de itens novos, procura matches entre os
+      // meus itens abertos e o que apareceu no mapa.
+      await _notifyMatches(prefs, items);
     } catch (e) {
       debugPrint('Erro na verificação de itens novos: $e');
+    }
+  }
+
+  /// Procura possíveis matches (perdido × encontrado) entre os meus
+  /// itens abertos e os itens recentes do mapa, e avisa os pares
+  /// ainda não notificados (no máximo 3 por verificação).
+  ///
+  /// Só roda com usuário logado e respeita o interruptor de avisos
+  /// (quem chama já conferiu 'notif_enabled'). Tocar na notificação
+  /// abre os detalhes do item da outra pessoa.
+  static Future<void> _notifyMatches(
+    SharedPreferences prefs,
+    List<ItemModel> recentItems,
+  ) async {
+    try {
+      final myUid = FirebaseAuth.instance.currentUser?.uid;
+      if (myUid == null) return;
+
+      // Meus itens abertos: consulta própria, porque um item meu
+      // antigo pode não estar entre os recentes do mapa.
+      final mineSnapshot = await FirebaseFirestore.instance
+          .collection('items')
+          .where('authorId', isEqualTo: myUid)
+          .get();
+      final myOpenItems = mineSnapshot.docs
+          .map((doc) => ItemModel.fromMap(doc.id, doc.data()))
+          .where((item) => item.isOpen)
+          .toList();
+      if (myOpenItems.isEmpty) return;
+
+      final matches =
+          findMatches(myItems: myOpenItems, allItems: recentItems);
+      if (matches.isEmpty) return;
+
+      final notifiedPairs =
+          (prefs.getStringList(_keyNotifiedMatchPairs) ?? <String>[]).toSet();
+      final newMatches = matches
+          .where(
+            (match) =>
+                !notifiedPairs.contains('${match.mine.id}:${match.other.id}'),
+          )
+          .toList();
+      if (newMatches.isEmpty) return;
+
+      await _ensurePluginInitialized();
+
+      const details = NotificationDetails(
+        android: AndroidNotificationDetails(
+          _channelId,
+          _channelName,
+          channelDescription: _channelDescription,
+          importance: Importance.high,
+          priority: Priority.high,
+          icon: '@mipmap/launcher_icon',
+        ),
+      );
+
+      final shownPairs = <String>[];
+      for (final match in newMatches.take(3)) {
+        final mine = match.mine;
+        final other = match.other;
+        final place = (other.neighborhood != null &&
+                other.neighborhood!.trim().isNotEmpty)
+            ? other.neighborhood!.trim()
+            : 'Atalaia';
+        final body = mine.isLost
+            ? "Alguém achou algo parecido com '${mine.title}': "
+                '${other.title} em $place. Toque para conferir.'
+            : 'Alguém perdeu algo parecido com o que você achou: '
+                '${other.title} em $place. Toque para conferir.';
+        await _plugin.show(
+          'match:${mine.id}:${other.id}'.hashCode & 0x7fffffff,
+          '🎯 Possível match!',
+          body,
+          details,
+          payload: other.id,
+        );
+        shownPairs.add('${mine.id}:${other.id}');
+      }
+
+      // Guarda os pares avisados para não repetir. A lista é
+      // limitada para não crescer sem fim no aparelho.
+      final updatedPairs = [...notifiedPairs, ...shownPairs];
+      final trimmedPairs = updatedPairs.length > 200
+          ? updatedPairs.sublist(updatedPairs.length - 200)
+          : updatedPairs;
+      await prefs.setStringList(_keyNotifiedMatchPairs, trimmedPairs);
+    } catch (e) {
+      debugPrint('Erro na verificação de matches: $e');
     }
   }
 }
