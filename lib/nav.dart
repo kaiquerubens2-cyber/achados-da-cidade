@@ -18,6 +18,7 @@ import 'package:uuid/uuid.dart';
 import 'package:achados_da_cidade/models/item_model.dart';
 import 'package:achados_da_cidade/services/auth_service.dart';
 import 'package:achados_da_cidade/services/item_service.dart';
+import 'package:achados_da_cidade/services/match_service.dart';
 import 'package:achados_da_cidade/services/notification_service.dart';
 import 'package:achados_da_cidade/theme.dart';
 
@@ -50,6 +51,10 @@ class AppRouter {
         GoRoute(
           path: '/meus',
           builder: (context, state) => const MyItemsScreen(),
+        ),
+        GoRoute(
+          path: '/matches',
+          builder: (context, state) => const MatchesScreen(),
         ),
         GoRoute(
           path: '/item/:id',
@@ -335,6 +340,147 @@ Future<void> shareItem(ItemModel item) async {
     // Se o compartilhamento falhar, não há nada a fazer aqui:
     // o usuário pode tentar de novo pelo botão.
   }
+}
+
+/// Selo neutro com a distância entre dois itens de um match
+/// ("a 800 m" / "a 2,3 km"). Não aparece quando a distância é
+/// desconhecida.
+Widget distancePill(BuildContext context, double distanceKm) {
+  final text = formatMatchDistance(distanceKm);
+  if (text.isEmpty) return const SizedBox.shrink();
+  final scheme = Theme.of(context).colorScheme;
+  return Container(
+    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+    decoration: BoxDecoration(
+      color: scheme.surfaceContainerHighest,
+      borderRadius: BorderRadius.circular(999),
+    ),
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(Icons.place_outlined, size: 13, color: scheme.onSurface),
+        const SizedBox(width: 4),
+        Text(
+          text,
+          style: TextStyle(
+            color: scheme.onSurface,
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+/// Card de um possível match: meu item de um lado, o item parecido
+/// do outro, com distância e botões para abrir os dois registros.
+Widget matchCard(BuildContext context, ItemMatch match) {
+  final textTheme = Theme.of(context).textTheme;
+  final scheme = Theme.of(context).colorScheme;
+  final mine = match.mine;
+  final other = match.other;
+
+  return Card(
+    child: Padding(
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Text('🎯', style: TextStyle(fontSize: 16)),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  'Seu item: ${mine.title}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: textTheme.titleSmall
+                      ?.copyWith(fontWeight: FontWeight.w800),
+                ),
+              ),
+              const SizedBox(width: 8),
+              statusPill(mine),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: itemPhoto(other, height: 56, width: 56),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Possível match: ${other.title}',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: textTheme.titleSmall
+                          ?.copyWith(fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        statusPill(other),
+                        categoryPill(context, other.category),
+                        distancePill(context, match.distanceKm),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.schedule,
+                              size: 13,
+                              color: scheme.onSurfaceVariant,
+                            ),
+                            const SizedBox(width: 3),
+                            Text(
+                              relativeDate(other.createdAt),
+                              style: textTheme.bodySmall,
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton(
+                  onPressed: () => context.push('/item/${mine.id}'),
+                  child: const Text('Ver meu item'),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppColors.gold,
+                    foregroundColor: AppColors.navy,
+                  ),
+                  onPressed: () => context.push('/item/${other.id}'),
+                  child: const Text('Ver item'),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    ),
+  );
 }
 
 /// Tiles do mapa: Esri World Street Map (grátis, sem chave de API,
@@ -1293,6 +1439,18 @@ class _HomeScreenState extends State<HomeScreen> {
     final itemService = context.watch<ItemService>();
     final filtered = _applyFilters(itemService.items);
 
+    // Matches do usuário logado, calculados da mesma lista que a
+    // Home já tem em memória (sem nova consulta ao Firestore).
+    final matches = auth.isAuthenticated
+        ? findMatches(
+            myItems: itemService
+                .itemsByAuthor(auth.uid ?? '')
+                .where((item) => item.isOpen)
+                .toList(),
+            allItems: itemService.items,
+          )
+        : const <ItemMatch>[];
+
     return Scaffold(
       appBar: AppBar(
         backgroundColor: AppColors.navy,
@@ -1436,6 +1594,45 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ),
           ),
+          if (matches.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+              child: Material(
+                color: AppColors.gold,
+                borderRadius: BorderRadius.circular(16),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(16),
+                  onTap: () => context.push('/matches'),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 12,
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            matches.length == 1
+                                ? '🎯 Você tem 1 possível match!'
+                                : '🎯 Você tem ${matches.length} possíveis matches!',
+                            style: const TextStyle(
+                              color: AppColors.navy,
+                              fontSize: 14.5,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                        const Icon(
+                          Icons.arrow_forward_ios,
+                          size: 16,
+                          color: AppColors.navy,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
@@ -2409,6 +2606,15 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
     final itemService = context.watch<ItemService>();
     final item = itemService.itemById(widget.itemId);
 
+    // Quando o dono está vendo o próprio item aberto, procura os
+    // possíveis matches dele para mostrar na tela.
+    final matches = (item != null &&
+            auth.isAuthenticated &&
+            auth.uid == item.authorId &&
+            item.isOpen)
+        ? findMatchesForItem(item, itemService.items).take(3).toList()
+        : const <ItemMatch>[];
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('Detalhes'),
@@ -2424,11 +2630,16 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
               title: 'Registro não encontrado',
               subtitle: 'Ele pode ter sido excluído pelo autor.',
             )
-          : _buildBody(context, item, auth),
+          : _buildBody(context, item, auth, matches),
     );
   }
 
-  Widget _buildBody(BuildContext context, ItemModel item, AuthService auth) {
+  Widget _buildBody(
+    BuildContext context,
+    ItemModel item,
+    AuthService auth,
+    List<ItemMatch> matches,
+  ) {
     final isAuthor = auth.isAuthenticated && auth.uid == item.authorId;
     final point = LatLng(item.latitude, item.longitude);
 
@@ -2625,6 +2836,87 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
                   )
                 else
                   _contactCard(item),
+              ],
+              if (matches.isNotEmpty) ...[
+                const SizedBox(height: 20),
+                Row(
+                  children: [
+                    const Text('🎯', style: TextStyle(fontSize: 17)),
+                    const SizedBox(width: 6),
+                    Text(
+                      'Possíveis matches',
+                      style: textTheme.titleMedium
+                          ?.copyWith(fontWeight: FontWeight.w800),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Itens parecidos com o seu que apareceram no mapa. '
+                  'Confira se algum deles é o par do seu registro.',
+                  style: textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                for (final match in matches) ...[
+                  Card(
+                    child: InkWell(
+                      onTap: () =>
+                          context.push('/item/${match.other.id}'),
+                      borderRadius: BorderRadius.circular(20),
+                      child: Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: Row(
+                          children: [
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(12),
+                              child: itemPhoto(
+                                match.other,
+                                height: 52,
+                                width: 52,
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment:
+                                    CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    match.other.title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: textTheme.titleSmall
+                                        ?.copyWith(
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 5),
+                                  Wrap(
+                                    spacing: 8,
+                                    runSpacing: 6,
+                                    crossAxisAlignment:
+                                        WrapCrossAlignment.center,
+                                    children: [
+                                      statusPill(match.other),
+                                      distancePill(
+                                        context,
+                                        match.distanceKm,
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const Icon(Icons.chevron_right),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                ],
               ],
               const SizedBox(height: 12),
               // Compartilhar fica visível para qualquer visitante
@@ -2935,6 +3227,122 @@ class MyItemsScreen extends StatelessWidget {
               label: 'Novo registro',
             )
           : null,
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Possíveis matches
+// ---------------------------------------------------------------------------
+
+/// Tela com os possíveis matches dos meus itens abertos: registros
+/// de outras pessoas, do tipo oposto, que parecem combinar com os
+/// meus (mesma categoria, palavras em comum e perto no mapa).
+/// Calculada ao vivo da mesma lista em tempo real da Home.
+class MatchesScreen extends StatelessWidget {
+  const MatchesScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final auth = context.watch<AuthService>();
+    final itemService = context.watch<ItemService>();
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Possíveis matches'),
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back),
+          onPressed: () {
+            if (context.canPop()) {
+              context.pop();
+            } else {
+              context.go('/home');
+            }
+          },
+        ),
+      ),
+      body: _buildBody(context, auth, itemService),
+    );
+  }
+
+  Widget _buildBody(
+    BuildContext context,
+    AuthService auth,
+    ItemService itemService,
+  ) {
+    if (itemService.isLoading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (!auth.isAuthenticated) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              emptyState(
+                context,
+                icon: Icons.person_outline,
+                title: 'Entre na sua conta',
+                subtitle:
+                    'Entre na sua conta para ver os possíveis matches '
+                    'dos seus registros.',
+              ),
+              const SizedBox(height: 8),
+              ElevatedButton(
+                onPressed: () => context.go('/login'),
+                child: const Text('Entrar'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final matches = findMatches(
+      myItems: itemService
+          .itemsByAuthor(auth.uid ?? '')
+          .where((item) => item.isOpen)
+          .toList(),
+      allItems: itemService.items,
+    );
+
+    if (matches.isEmpty) {
+      return emptyState(
+        context,
+        icon: Icons.search_off,
+        title: 'Nenhum match por enquanto',
+        subtitle:
+            'Assim que algo parecido com seus itens aparecer, '
+            'avisamos você.',
+      );
+    }
+
+    final textTheme = Theme.of(context).textTheme;
+    final scheme = Theme.of(context).colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+          child: Text(
+            matches.length == 1
+                ? 'Encontramos 1 item parecido com os seus registros:'
+                : 'Encontramos ${matches.length} itens parecidos com os seus registros:',
+            style: textTheme.bodyMedium?.copyWith(
+              color: scheme.onSurfaceVariant,
+            ),
+          ),
+        ),
+        Expanded(
+          child: ListView.separated(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+            itemCount: matches.length,
+            separatorBuilder: (context, index) => const SizedBox(height: 12),
+            itemBuilder: (context, index) => matchCard(context, matches[index]),
+          ),
+        ),
+      ],
     );
   }
 }
