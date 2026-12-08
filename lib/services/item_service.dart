@@ -189,15 +189,17 @@ class ItemService extends ChangeNotifier {
     }
   }
 
-  /// Exclui o registro e os seus documentos privados num único
-  /// lote. A foto vai junto, pois fica no próprio documento.
-  ///
-  /// As reivindicações (claims) não são apagadas: as regras proíbem
-  /// excluir claims. Sem o documento do item, elas ficam
-  /// inacessíveis (todas as leituras passam pelo item pai).
+  /// Exclui o registro, os seus documentos privados e as
+  /// reivindicações num único lote — nada fica órfão no banco.
+  /// A foto vai junto, pois fica no próprio documento. As regras
+  /// permitem ao autor excluir as claims do próprio item.
   Future<void> deleteItem(ItemModel item) async {
     try {
+      final claims = await _itemRef(item.id).collection('claims').get();
       final batch = _firestore.batch();
+      for (final claim in claims.docs) {
+        batch.delete(claim.reference);
+      }
       batch.delete(_privateRef(item.id, 'proof'));
       batch.delete(_privateRef(item.id, 'contact'));
       batch.delete(_itemRef(item.id));
