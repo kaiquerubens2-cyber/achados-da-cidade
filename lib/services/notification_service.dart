@@ -26,6 +26,8 @@ import 'match_service.dart';
 /// - 'notif_permission_asked' (bool): permissão já foi solicitada.
 /// - 'notified_match_pairs' (lista de "<meuId>:<outroId>"): pares de
 ///   match já avisados, para não repetir a notificação.
+/// - 'chat_notified_<chatId>' (int, millis): última mensagem de cada
+///   conversa já avisada, para não repetir o aviso de mensagem nova.
 class NotificationService {
   NotificationService._();
 
@@ -53,27 +55,39 @@ class NotificationService {
   static bool _pluginInitialized = false;
   static bool _workmanagerInitialized = false;
 
-  /// Roteador global para abrir o item ao tocar na notificação.
+  /// Roteador global para abrir a tela certa ao tocar na notificação.
   static GoRouter? _router;
 
-  /// Item aguardando navegação (app ainda abrindo).
-  static String? _pendingItemId;
+  /// Payload aguardando navegação (app ainda abrindo): um id de item
+  /// ou 'chat:<chatId>' para abrir a conversa.
+  static String? _pendingPayload;
 
   /// Verdadeiro quando a notificação-resumo foi tocada antes de o
   /// roteador existir: ao registrar o roteador, vai para a Home.
   static bool _pendingHome = false;
 
-  /// Registra o roteador do app e abre o item pendente, se houver.
+  /// Registra o roteador do app e abre o destino pendente, se houver.
   static void attachRouter(GoRouter router) {
     _router = router;
-    final pending = _pendingItemId;
+    final pending = _pendingPayload;
     if (pending != null) {
-      _pendingItemId = null;
-      router.push('/item/$pending');
+      _pendingPayload = null;
+      _navigateToPayload(router, pending);
     } else if (_pendingHome) {
       _pendingHome = false;
       router.go('/home');
     }
+  }
+
+  static void _navigateToPayload(GoRouter router, String payload) {
+    if (payload.startsWith('chat:')) {
+      final chatId = payload.substring('chat:'.length);
+      if (chatId.isNotEmpty) {
+        router.push('/chat/$chatId');
+        return;
+      }
+    }
+    router.push('/item/$payload');
   }
 
   static void _openFromPayload(String? payload) {
@@ -89,9 +103,9 @@ class NotificationService {
     }
     final router = _router;
     if (router != null) {
-      router.push('/item/$id');
+      _navigateToPayload(router, id);
     } else {
-      _pendingItemId = id;
+      _pendingPayload = id;
     }
   }
 
@@ -260,6 +274,7 @@ class NotificationService {
         // Mesmo sem item novo, pode ter surgido um match entre um
         // item meu antigo e um item que já estava no mapa.
         await _notifyMatches(prefs, items);
+        await _notifyChats(prefs);
         return;
       }
 
@@ -287,6 +302,7 @@ class NotificationService {
 
       if (toNotify.isEmpty) {
         await _notifyMatches(prefs, items);
+        await _notifyChats(prefs);
         return;
       }
 
@@ -332,6 +348,9 @@ class NotificationService {
       // Depois dos avisos de itens novos, procura matches entre os
       // meus itens abertos e o que apareceu no mapa.
       await _notifyMatches(prefs, items);
+
+      // Por fim, avisa mensagens novas das conversas do chat.
+      await _notifyChats(prefs);
     } catch (e) {
       debugPrint('Erro na verificação de itens novos: $e');
     }
@@ -423,6 +442,87 @@ class NotificationService {
       await prefs.setStringList(_keyNotifiedMatchPairs, trimmedPairs);
     } catch (e) {
       debugPrint('Erro na verificação de matches: $e');
+    }
+  }
+
+  /// Avisa mensagens novas das conversas do chat interno.
+  ///
+  /// Para cada conversa minha cuja última mensagem é da outra pessoa
+  /// e é mais nova que o último aviso, mostra uma notificação com
+  /// payload 'chat:<chatId>' (o toque abre a conversa). O marcador
+  /// 'chat_notified_<chatId>' (millis) evita repetir o aviso; na
+  /// primeira vez que uma conversa é vista, o marcador só é gravado,
+  /// sem notificar mensagens antigas.
+  static Future<void> _notifyChats(SharedPreferences prefs) async {
+    try {
+      final myUid = FirebaseAuth.instance.currentUser?.uid;
+      if (myUid == null) return;
+
+      final snapshot = await FirebaseFirestore.instance
+          .collection('chats')
+          .where('participants', arrayContains: myUid)
+          .limit(20)
+          .get();
+      if (snapshot.docs.isEmpty) return;
+
+      const details = NotificationDetails(
+        android: AndroidNotificationDetails(
+          _channelId,
+          _channelName,
+          channelDescription: _channelDescription,
+          importance: Importance.high,
+          priority: Priority.high,
+          icon: '@mipmap/launcher_icon',
+        ),
+      );
+
+      var shown = 0;
+      for (final doc in snapshot.docs) {
+        final data = doc.data();
+        final lastSenderId = (data['lastSenderId'] as String?) ?? '';
+        if (lastSenderId.isEmpty || lastSenderId == myUid) continue;
+
+        final lastMessageAtRaw = data['lastMessageAt'];
+        final lastMessageAt =
+            lastMessageAtRaw is Timestamp ? lastMessageAtRaw.toDate() : null;
+        if (lastMessageAt == null) continue;
+
+        final key = 'chat_notified_${doc.id}';
+        final millis = lastMessageAt.millisecondsSinceEpoch;
+        final seen = prefs.getInt(key);
+        if (seen == null) {
+          // Primeira vez vendo esta conversa: só marca o ponto de
+          // partida, sem avisar mensagens que já estavam lá.
+          await prefs.setInt(key, millis);
+          continue;
+        }
+        if (millis <= seen) continue;
+        if (shown >= 5) continue;
+
+        final namesRaw = data['participantNames'];
+        var senderName = 'Alguém';
+        if (namesRaw is Map) {
+          final name = namesRaw[lastSenderId]?.toString().trim() ?? '';
+          if (name.isNotEmpty) senderName = name;
+        }
+        final lastMessage = ((data['lastMessage'] as String?) ?? '').trim();
+        final summary = lastMessage.length > 80
+            ? '${lastMessage.substring(0, 80)}…'
+            : lastMessage;
+
+        await _ensurePluginInitialized();
+        await _plugin.show(
+          'chat:${doc.id}'.hashCode & 0x7fffffff,
+          '💬 Nova mensagem',
+          summary.isEmpty ? senderName : '$senderName: $summary',
+          details,
+          payload: 'chat:${doc.id}',
+        );
+        await prefs.setInt(key, millis);
+        shown++;
+      }
+    } catch (e) {
+      debugPrint('Erro na verificação de mensagens do chat: $e');
     }
   }
 }
