@@ -271,25 +271,25 @@ Widget categoryPill(BuildContext context, String category) {
   );
 }
 
-/// Tiles do mapa: CartoDB Voyager (visual mais limpo e carregamento
-/// mais confiável que o tile padrão do OpenStreetMap).
-TileLayer cartoTileLayer() {
+/// Tiles do mapa: Esri World Street Map (grátis, sem chave de API,
+/// visual limpo estilo Google Maps). Atenção: a Esri usa a ordem
+/// {z}/{y}/{x} na URL.
+TileLayer esriTileLayer() {
   return TileLayer(
     urlTemplate:
-        'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
-    subdomains: const ['a', 'b', 'c', 'd'],
-    retinaMode: true,
+        'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
+    retinaMode: false,
     userAgentPackageName: 'com.achados_dacidade',
-    maxZoom: 20,
+    maxZoom: 19,
   );
 }
 
-/// Atribuição obrigatória dos tiles (OpenStreetMap + CARTO).
+/// Atribuição obrigatória dos tiles (Esri + OpenStreetMap).
 Widget mapAttribution() {
   return const RichAttributionWidget(
     attributions: [
       TextSourceAttribution(
-        '© OpenStreetMap contributors © CARTO',
+        'Esri, HERE, Garmin, © OpenStreetMap contributors',
         prependCopyright: false,
       ),
     ],
@@ -392,12 +392,25 @@ class GradientFab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: Colors.transparent,
-      child: Ink(
+    final radius = BorderRadius.circular(18);
+    // Fundo e sombra padrão do FloatingActionButton desligados: quem
+    // desenha o visual é só o Container em gradiente (com a própria
+    // sombra), para não vazar nenhum retângulo atrás do botão.
+    return FloatingActionButton(
+      onPressed: onPressed,
+      backgroundColor: Colors.transparent,
+      elevation: 0,
+      highlightElevation: 0,
+      hoverElevation: 0,
+      focusElevation: 0,
+      splashColor: Colors.white.withValues(alpha: 0.25),
+      highlightColor: Colors.white.withValues(alpha: 0.12),
+      clipBehavior: Clip.none,
+      shape: RoundedRectangleBorder(borderRadius: radius),
+      child: Container(
         decoration: BoxDecoration(
           gradient: AppColors.brandGradient,
-          borderRadius: BorderRadius.circular(18),
+          borderRadius: radius,
           boxShadow: [
             BoxShadow(
               color: AppColors.navy.withValues(alpha: 0.35),
@@ -406,27 +419,22 @@ class GradientFab extends StatelessWidget {
             ),
           ],
         ),
-        child: InkWell(
-          onTap: onPressed,
-          borderRadius: BorderRadius.circular(18),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(icon, color: Colors.white, size: 22),
-                const SizedBox(width: 8),
-                Text(
-                  label,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 15,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ],
+        // 17 + 22 (ícone) + 17 = 56: preenche a altura mínima do FAB.
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 17),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, color: Colors.white, size: 22),
+            const SizedBox(width: 8),
+            Text(
+              label,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 15,
+                fontWeight: FontWeight.w700,
+              ),
             ),
-          ),
+          ],
         ),
       ),
     );
@@ -1247,7 +1255,7 @@ class _HomeScreenState extends State<HomeScreen> {
             initialZoom: 14,
           ),
           children: [
-            cartoTileLayer(),
+            esriTileLayer(),
             MarkerLayer(markers: markers),
             mapAttribution(),
           ],
@@ -1696,7 +1704,7 @@ class _AddItemScreenState extends State<AddItemScreen> {
                           },
                         ),
                         children: [
-                          cartoTileLayer(),
+                          esriTileLayer(),
                           MarkerLayer(
                             markers: [
                               Marker(
@@ -2082,7 +2090,7 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
                       initialZoom: 15,
                     ),
                     children: [
-                      cartoTileLayer(),
+                      esriTileLayer(),
                       MarkerLayer(
                         markers: [itemMarker(item)],
                       ),
