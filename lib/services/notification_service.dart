@@ -23,7 +23,6 @@ import 'match_service.dart';
 /// - 'notif_enabled' (bool, padrão true): liga/desliga os avisos.
 /// - 'notif_types' ('todos' | 'perdidos' | 'encontrados', padrão 'todos').
 /// - 'last_notified_at' (ISO 8601): createdAt mais recente já processado.
-/// - 'notif_permission_asked' (bool): permissão já foi solicitada.
 /// - 'notified_match_pairs' (lista de "<meuId>:<outroId>"): pares de
 ///   match já avisados, para não repetir a notificação.
 /// - 'chat_notified_<chatId>' (int, millis): última mensagem de cada
@@ -42,8 +41,12 @@ class NotificationService {
   static const String _keyEnabled = 'notif_enabled';
   static const String _keyTypes = 'notif_types';
   static const String _keyLastNotifiedAt = 'last_notified_at';
-  static const String _keyPermissionAsked = 'notif_permission_asked';
   static const String _keyNotifiedMatchPairs = 'notified_match_pairs';
+
+  /// Guarda apenas desta sessão: evita pedir a permissão duas
+  /// vezes seguidas na mesma abertura do app. Na próxima abertura,
+  /// se a permissão ainda não tiver sido concedida, pede de novo.
+  static bool _permissionRequestedThisSession = false;
 
   static const String typesTodos = 'todos';
   static const String typesPerdidos = 'perdidos';
@@ -149,20 +152,65 @@ class NotificationService {
     _pluginInitialized = true;
   }
 
-  /// Pede a permissão de notificações (Android 13+) uma única vez.
-  /// Com [force], pede mesmo que já tenha sido pedida antes
-  /// (usado quando o usuário liga o interruptor nas configurações).
+  /// As notificações estão liberadas no Android?
+  /// (Em plataformas sem essa permissão, devolve true.)
+  static Future<bool> _notificationsEnabled() async {
+    final androidPlugin = _plugin.resolvePlatformSpecificImplementation<
+        AndroidFlutterLocalNotificationsPlugin>();
+    if (androidPlugin == null) return true;
+    return await androidPlugin.areNotificationsEnabled() ?? false;
+  }
+
+  /// Pede a permissão de notificações (Android 13+) sempre que ela
+  /// ainda não estiver concedida — a cada abertura do app, até o
+  /// usuário liberar. Dentro da mesma abertura, pede uma vez só
+  /// (com [force], pede mesmo assim: usado ao ligar o interruptor
+  /// nas configurações e no botão de teste).
   static Future<void> requestPermissionIfNeeded({bool force = false}) async {
     try {
-      final prefs = await SharedPreferences.getInstance();
-      if (!force && (prefs.getBool(_keyPermissionAsked) ?? false)) return;
-      await prefs.setBool(_keyPermissionAsked, true);
       await _ensurePluginInitialized();
+      if (await _notificationsEnabled()) return;
+      if (!force && _permissionRequestedThisSession) return;
+      _permissionRequestedThisSession = true;
       final androidPlugin = _plugin.resolvePlatformSpecificImplementation<
           AndroidFlutterLocalNotificationsPlugin>();
       await androidPlugin?.requestNotificationsPermission();
     } catch (e) {
       debugPrint('Erro ao pedir permissão de notificações: $e');
+    }
+  }
+
+  /// Dispara uma notificação de teste na hora (botão nas
+  /// configurações). Se a permissão ainda não estiver concedida,
+  /// pede primeiro. Devolve false se a permissão continuar negada.
+  static Future<bool> showTestNotification() async {
+    try {
+      await _ensurePluginInitialized();
+      if (!await _notificationsEnabled()) {
+        await requestPermissionIfNeeded(force: true);
+        if (!await _notificationsEnabled()) return false;
+      }
+      const details = NotificationDetails(
+        android: AndroidNotificationDetails(
+          _channelId,
+          _channelName,
+          channelDescription: _channelDescription,
+          importance: Importance.high,
+          priority: Priority.high,
+          icon: '@mipmap/launcher_icon',
+        ),
+      );
+      await _plugin.show(
+        424242,
+        '🔔 Teste — Achados da Cidade',
+        'As notificações estão funcionando!',
+        details,
+        payload: '',
+      );
+      return true;
+    } catch (e) {
+      debugPrint('Erro ao mostrar notificação de teste: $e');
+      return false;
     }
   }
 
@@ -241,22 +289,31 @@ class NotificationService {
       if (!enabled) return;
       final types = prefs.getString(_keyTypes) ?? typesTodos;
 
-      final lastRaw = prefs.getString(_keyLastNotifiedAt);
-      if (lastRaw == null) {
-        // Primeira execução: só marca o ponto de partida, sem
-        // notificar itens que já estavam no mapa.
-        await prefs.setString(
-          _keyLastNotifiedAt,
-          DateTime.now().toIso8601String(),
-        );
-        return;
-      }
-      final lastNotified =
-          DateTime.tryParse(lastRaw) ?? DateTime.fromMillisecondsSinceEpoch(0);
+      // Sem a permissão do Android, nenhuma notificação aparece —
+      // e os marcadores não avançam, para nada se perder: quando a
+      // permissão for concedida, a próxima verificação avisa.
+      await _ensurePluginInitialized();
+      if (!await _notificationsEnabled()) return;
 
       if (Firebase.apps.isEmpty) {
         await Firebase.initializeApp();
       }
+
+      final lastRaw = prefs.getString(_keyLastNotifiedAt);
+      if (lastRaw == null) {
+        // Primeira execução: marca o ponto de partida dos itens
+        // (sem notificar o que já estava no mapa), mas ainda
+        // confere as conversas — uma mensagem recente do chat
+        // precisa avisar já nesta primeira vez.
+        await prefs.setString(
+          _keyLastNotifiedAt,
+          DateTime.now().toIso8601String(),
+        );
+        await _notifyChats(prefs);
+        return;
+      }
+      final lastNotified =
+          DateTime.tryParse(lastRaw) ?? DateTime.fromMillisecondsSinceEpoch(0);
 
       final snapshot = await FirebaseFirestore.instance
           .collection('items')
@@ -451,8 +508,9 @@ class NotificationService {
   /// e é mais nova que o último aviso, mostra uma notificação com
   /// payload 'chat:<chatId>' (o toque abre a conversa). O marcador
   /// 'chat_notified_<chatId>' (millis) evita repetir o aviso; na
-  /// primeira vez que uma conversa é vista, o marcador só é gravado,
-  /// sem notificar mensagens antigas.
+  /// primeira vez que uma conversa é vista, uma mensagem recente
+  /// (menos de 30 minutos) avisa normalmente, e uma antiga só
+  /// grava o marcador, sem notificar.
   static Future<void> _notifyChats(SharedPreferences prefs) async {
     try {
       final myUid = FirebaseAuth.instance.currentUser?.uid;
@@ -491,12 +549,17 @@ class NotificationService {
         final millis = lastMessageAt.millisecondsSinceEpoch;
         final seen = prefs.getInt(key);
         if (seen == null) {
-          // Primeira vez vendo esta conversa: só marca o ponto de
-          // partida, sem avisar mensagens que já estavam lá.
-          await prefs.setInt(key, millis);
+          // Primeira vez vendo esta conversa: mensagem antiga só
+          // marca o ponto de partida; mensagem recente (menos de
+          // 30 minutos) avisa normalmente, como as demais.
+          final age = DateTime.now().difference(lastMessageAt);
+          if (age > const Duration(minutes: 30)) {
+            await prefs.setInt(key, millis);
+            continue;
+          }
+        } else if (millis <= seen) {
           continue;
         }
-        if (millis <= seen) continue;
         if (shown >= 5) continue;
 
         final namesRaw = data['participantNames'];

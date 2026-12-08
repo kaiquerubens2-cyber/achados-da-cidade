@@ -24,12 +24,19 @@ class ChatService {
   static const String _collectionName = 'chats';
   static const String _messagesName = 'messages';
 
-  /// Streams em cache (por usuário/conversa), para as telas não
-  /// reassinarem o Firestore a cada reconstrução de widget.
-  static final Map<String, Stream<List<ChatSummary>>> _chatsCache = {};
-  static final Map<String, Stream<int>> _unreadCache = {};
-  static final Map<String, Stream<ChatSummary?>> _chatCache = {};
-  static final Map<String, Stream<List<ChatMessage>>> _messagesCache = {};
+  /// Uid do usuário logado neste momento (null se deslogado).
+  ///
+  /// As consultas de conversa usam sempre este uid — nunca um uid
+  /// guardado de uma sessão anterior.
+  String? get currentUid => _auth.currentUser?.uid;
+
+  /// Uid efetivo para uma consulta: o do usuário logado agora;
+  /// se ninguém estiver logado, usa o [fallback] recebido.
+  String _effectiveUid(String fallback) {
+    final uid = _auth.currentUser?.uid;
+    if (uid != null && uid.isNotEmpty) return uid;
+    return fallback;
+  }
 
   /// Nome de exibição do usuário logado: displayName, senão a parte
   /// do e-mail antes do '@', senão 'Usuário'.
@@ -101,82 +108,80 @@ class ChatService {
     }
   }
 
-  /// Conversas do usuário, da mais recente para a mais antiga.
-  /// A ordenação é feita em memória para não exigir índice composto.
+  /// Conversas do usuário logado, da mais recente para a mais
+  /// antiga. A ordenação é feita em memória para não exigir índice
+  /// composto.
+  ///
+  /// Cada chamada cria um `snapshots()` novo: o Firestore entrega o
+  /// resultado atual a cada novo ouvinte. (Não usar cache com
+  /// `asBroadcastStream()`: ele não repete o último resultado para
+  /// quem assina depois, e a tela ficava esperando para sempre.)
   Stream<List<ChatSummary>> myChatsStream(String uid) {
-    return _chatsCache.putIfAbsent(
-      uid,
-      () => _firestore
-          .collection(_collectionName)
-          .where('participants', arrayContains: uid)
-          .snapshots()
-          .map((snapshot) {
-        final chats = snapshot.docs
-            .map((doc) => ChatSummary.fromMap(doc.id, doc.data(), uid))
-            .toList()
-          ..sort((a, b) {
-            final aTime =
-                a.lastMessageAt ?? DateTime.fromMillisecondsSinceEpoch(0);
-            final bTime =
-                b.lastMessageAt ?? DateTime.fromMillisecondsSinceEpoch(0);
-            return bTime.compareTo(aTime);
-          });
-        return chats;
-      }).asBroadcastStream(),
-    );
+    final effectiveUid = _effectiveUid(uid);
+    if (effectiveUid.isEmpty) {
+      return Stream<List<ChatSummary>>.value(const <ChatSummary>[]);
+    }
+    return _firestore
+        .collection(_collectionName)
+        .where('participants', arrayContains: effectiveUid)
+        .snapshots()
+        .map((snapshot) {
+      final chats = snapshot.docs
+          .map((doc) => ChatSummary.fromMap(doc.id, doc.data(), effectiveUid))
+          .toList()
+        ..sort((a, b) {
+          final aTime =
+              a.lastMessageAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+          final bTime =
+              b.lastMessageAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+          return bTime.compareTo(aTime);
+        });
+      return chats;
+    });
   }
 
   /// Quantidade de conversas com mensagem não lida (para o selo
   /// no ícone de conversas da Home).
   Stream<int> unreadCountStream(String uid) {
-    return _unreadCache.putIfAbsent(
-      uid,
-      () => myChatsStream(uid)
-          .map((chats) => chats.where((chat) => chat.unread).length)
-          .asBroadcastStream(),
-    );
+    return myChatsStream(uid)
+        .map((chats) => chats.where((chat) => chat.unread).length);
   }
 
   /// Uma conversa específica, em tempo real (cabeçalho da tela de chat).
   Stream<ChatSummary?> chatStream(String chatId, String uid) {
-    return _chatCache.putIfAbsent(
-      '$chatId:$uid',
-      () => _firestore
-          .collection(_collectionName)
-          .doc(chatId)
-          .snapshots()
-          .map((doc) {
-        final data = doc.data();
-        if (data == null) return null;
-        return ChatSummary.fromMap(doc.id, data, uid);
-      }).asBroadcastStream(),
-    );
+    final effectiveUid = _effectiveUid(uid);
+    return _firestore
+        .collection(_collectionName)
+        .doc(chatId)
+        .snapshots()
+        .map((doc) {
+      final data = doc.data();
+      if (data == null) return null;
+      return ChatSummary.fromMap(doc.id, data, effectiveUid);
+    });
   }
 
   /// Mensagens da conversa, da mais antiga para a mais nova
   /// (últimas 100). Mensagens recém-enviadas ainda sem o horário do
   /// servidor aparecem no fim, com o horário do aparelho.
   Stream<List<ChatMessage>> messagesStream(String chatId) {
-    return _messagesCache.putIfAbsent(
-      chatId,
-      () => _firestore
-          .collection(_collectionName)
-          .doc(chatId)
-          .collection(_messagesName)
-          .orderBy('createdAt', descending: true)
-          .limit(100)
-          .snapshots()
-          .map((snapshot) {
-        final now = DateTime.now();
-        final messages = snapshot.docs
-            .map((doc) => ChatMessage.fromMap(doc.id, doc.data()))
-            .toList()
-          ..sort(
-            (a, b) => (a.createdAt ?? now).compareTo(b.createdAt ?? now),
-          );
-        return messages;
-      }).asBroadcastStream(),
-    );
+    return _firestore
+        .collection(_collectionName)
+        .doc(chatId)
+        .collection(_messagesName)
+        .orderBy('createdAt', descending: true)
+        .limit(100)
+        .snapshots()
+        .map((snapshot) {
+      final now = DateTime.now();
+      final messages = snapshot.docs
+          .map((doc) => ChatMessage.fromMap(doc.id, doc.data()))
+          .toList()
+        ..sort(
+          (a, b) => (a.createdAt ?? now).compareTo(b.createdAt ?? now),
+        );
+      return messages;
+    });
   }
 
   /// Envia uma mensagem e atualiza o resumo da conversa.
